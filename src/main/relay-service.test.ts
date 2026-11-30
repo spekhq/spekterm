@@ -49,30 +49,49 @@ class FakeServer {
 
 class FakeTeam implements RelayTeam {
   status: TeamStatus = 'connected'
-  readonly states = new Set<(s: TeamStatus) => void>()
-  readonly events = new Map<string, (d: unknown) => void>()
+  /** Secondaries by address (`team-server-failover`): each its own stand-in server, and which are down. */
+  readonly secondaries = new Map<string, FakeServer>()
+  readonly down = new Set<string>()
+  readonly refused: string[] = []
+  readonly linkStates = new Set<(server: string, state: 'connected' | 'disconnected') => void>()
+  readonly events = new Map<string, (d: unknown, server?: string) => void>()
   readonly changes = new Set<(s: { enabled: boolean }) => void>()
   readonly discards = new Set<(v: { server: string; memberId: string }) => void>()
   constructor(
     readonly server: FakeServer,
     readonly store: TeamStore,
   ) {}
+  #primary(): string {
+    return this.store.get().membership?.server.address ?? ''
+  }
+  #serverAt(address: string): FakeServer | undefined {
+    return address === this.#primary() ? this.server : this.secondaries.get(address)
+  }
   snapshot() {
     return { enabled: this.store.get().enabled, status: this.status }
   }
   operations() {
     return this.store.get().membership?.operations ?? []
   }
-  request(m: string, p?: Record<string, unknown>) {
-    if (this.status !== 'connected') return Promise.reject(new Error('not connected'))
-    return this.server.handle(m, p)
+  links() {
+    const ops = this.operations()
+    return [this.#primary(), ...this.secondaries.keys()].map((server) => ({
+      server,
+      authenticated: this.status === 'connected' && !this.down.has(server),
+      operations: ops,
+    }))
   }
-  onState(l: (s: TeamStatus) => void) {
-    this.states.add(l)
-    return () => this.states.delete(l)
+  requestOn(server: string, m: string, p?: Record<string, unknown>) {
+    const target = this.#serverAt(server)
+    if (this.status !== 'connected' || this.down.has(server) || !target) return Promise.reject(new Error('not connected'))
+    return target.handle(m, p)
   }
-  onEvent(kind: string, l: (d: unknown) => void) {
-    this.events.set(kind, l)
+  onLinkState(l: (server: string, state: 'connected' | 'disconnected') => void) {
+    this.linkStates.add(l)
+    return () => this.linkStates.delete(l)
+  }
+  onEvent(kind: string, l: (d: unknown, server: string) => void) {
+    this.events.set(kind, (d, server) => l(d, server ?? this.#primary()))
     return () => this.events.delete(kind)
   }
   onChange(l: (s: { enabled: boolean }) => void) {
@@ -83,13 +102,16 @@ class FakeTeam implements RelayTeam {
     this.discards.add(l)
     return () => this.discards.delete(l)
   }
+  secondaryRefused(server: string) {
+    this.refused.push(server)
+  }
   connect() {
     this.status = 'connected'
-    for (const l of this.states) l('connected')
+    for (const link of this.links()) if (link.authenticated) for (const l of this.linkStates) l(link.server, 'connected')
   }
   drop() {
     this.status = 'reconnecting'
-    for (const l of this.states) l('reconnecting')
+    for (const link of this.links()) for (const l of this.linkStates) l(link.server, 'disconnected')
   }
 }
 
@@ -99,9 +121,9 @@ class FakeRemote implements RelayRemote {
   connected = new Set<string>()
   /** What each connected phone was last told, and every telling. */
   told = new Map<string, string>()
-  events: { device: string; relay: RelayValue | null }[] = []
+  events: { device: string; relay: RelayValue | null; relays: RelayValue[] }[] = []
   accepted: { grant: string; phone: string }[] = []
-  provider: ((id: string) => RelayValue | null) | null = null
+  provider: ((id: string) => RelayValue[]) | null = null
   throttled = new Set<string>()
   readonly inputs = new Set<() => void>()
   pairedDevices() {
@@ -120,7 +142,7 @@ class FakeRemote implements RelayRemote {
     this.accepted.push({ grant, phone })
     return true
   }
-  setRelayProvider(p: (id: string) => RelayValue | null) {
+  setRelayProvider(p: (id: string) => RelayValue[]) {
     this.provider = p
   }
   onRelayInputs(l: () => void) {
@@ -131,17 +153,17 @@ class FakeRemote implements RelayRemote {
   relayChanged(deviceId?: string) {
     for (const device of this.connected) {
       if (deviceId !== undefined && device !== deviceId) continue
-      const relay = this.provider?.(device) ?? null
-      const text = JSON.stringify(relay)
-      if ((this.told.get(device) ?? 'null') === text) continue
+      const relays = this.provider?.(device) ?? []
+      const text = JSON.stringify(relays)
+      if ((this.told.get(device) ?? '[]') === text) continue
       this.told.set(device, text)
-      this.events.push({ device, relay })
+      this.events.push({ device, relay: relays[0] ?? null, relays })
     }
   }
   /** A phone authenticates with hello: its baseline is what the answer carried. */
   hello(device: string) {
     this.connected.add(device)
-    this.told.set(device, JSON.stringify(this.provider?.(device) ?? null))
+    this.told.set(device, JSON.stringify(this.provider?.(device) ?? []))
   }
   pair(id: string, name: string) {
     this.devices.push({ id, name })
@@ -201,10 +223,10 @@ test('turning the relay on gets one grant per phone, and each phone is told only
   s.service.setOn(true)
   await settle(s.service)
   assert.deepEqual([...s.server.grants.values()].sort(), ['Pixel', 'Tab'])
-  const a = s.remote.provider?.('phoneA')
+  const a = s.remote.provider?.('phoneA')[0]
   assert.equal(s.remote.events.filter((e) => e.device === 'phoneA').length, 1)
   assert.equal(s.remote.events.filter((e) => e.device === 'phoneB').length, 1)
-  assert.notEqual(a?.grant, s.remote.provider?.('phoneB')?.grant, 'each phone gets its own grant')
+  assert.notEqual(a?.grant, s.remote.provider?.('phoneB')[0]?.grant, 'each phone gets its own grant')
   assert.equal(a?.url, MEMBERSHIP.server.address)
   assert.equal(a?.fp, MEMBERSHIP.server.fingerprint)
   assert.deepEqual(s.service.view().phones, { withGrant: 2, paired: 2 })
@@ -228,17 +250,17 @@ test('turning the relay off revokes every grant and tells the phones null', asyn
   s.service.setOn(false)
   await settle(s.service)
   assert.equal(s.server.grants.size, 0)
-  assert.deepEqual(s.remote.events.at(-1), { device: 'phoneA', relay: null })
+  assert.deepEqual(s.remote.events.at(-1), { device: 'phoneA', relay: null, relays: [] })
 })
 
 test('an unpairing while disconnected is never given again and is revoked after the next hello', async () => {
   const s = setup({ devices: PHONES, relay: true })
   await settle(s.service)
-  const grantOfA = s.remote.provider?.('phoneA')?.grant as string
+  const grantOfA = s.remote.provider?.('phoneA')[0]?.grant as string
   s.team.drop()
   s.remote.unpair('phoneA')
   await settle(s.service)
-  assert.equal(s.remote.provider?.('phoneA'), null, 'never given again')
+  assert.deepEqual(s.remote.provider?.('phoneA'), [], 'never given again')
   assert.ok(s.server.grants.has(grantOfA), 'still on the server while disconnected')
   s.team.connect()
   await settle(s.service)
@@ -255,11 +277,11 @@ test('a grant the server holds and the desktop does not is revoked', async () =>
 test('a grant the server lost is forgotten, its phone told, and a new one requested', async () => {
   const s = setup({ devices: [PHONES[0]], relay: true })
   await settle(s.service)
-  const first = s.remote.provider?.('phoneA')?.grant as string
+  const first = s.remote.provider?.('phoneA')[0]?.grant as string
   s.remote.hello('phoneA')
   s.server.grants.delete(first)
   await settle(s.service)
-  const second = s.remote.provider?.('phoneA')?.grant
+  const second = s.remote.provider?.('phoneA')[0]?.grant
   assert.ok(second && second !== first)
   assert.equal(s.remote.events.at(-1)?.relay?.grant, second)
 })
@@ -327,10 +349,10 @@ test('the Team feature off withdraws the grant without revoking; on again gives 
   const s = setup({ devices: [PHONES[0]], relay: true })
   await settle(s.service)
   s.remote.hello('phoneA')
-  const grant = s.remote.provider?.('phoneA')?.grant
+  const grant = s.remote.provider?.('phoneA')[0]?.grant
   s.teamStore.setEnabled(false)
   for (const l of s.team.changes) l({ enabled: false })
-  assert.deepEqual(s.remote.events.at(-1), { device: 'phoneA', relay: null })
+  assert.deepEqual(s.remote.events.at(-1), { device: 'phoneA', relay: null, relays: [] })
   assert.equal(s.server.grants.size, 1, 'nothing revoked')
   s.teamStore.setEnabled(true)
   for (const l of s.team.changes) l({ enabled: true })
@@ -364,7 +386,7 @@ test('the grant name is the phone name, cleaned', () => {
 async function withGrant() {
   const s = setup({ devices: [PHONES[0]], relay: true })
   await settle(s.service)
-  const grant = s.remote.provider?.('phoneA')?.grant as string
+  const grant = s.remote.provider?.('phoneA')[0]?.grant as string
   return { ...s, grant }
 }
 
@@ -452,4 +474,86 @@ test('nothing but a phone’s tunnel request opens a leg', async () => {
   for (const l of s.team.changes) l({ enabled: true })
   await tick()
   assert.equal(s.legs.length, 0)
+})
+
+// ---- One grant per phone per server (`team-server-failover`, design D10) ----
+
+const B = 'wss://b.example.com:8443'
+const B_FP = 'C'.repeat(64)
+
+/** A team with a secondary: the primary lists it, and it has a stand-in server of its own. */
+function withSecondary(options: { devices?: { id: string; name: string }[]; relay?: boolean } = {}) {
+  const s = setup(options)
+  s.teamStore.setServers({ teamId: 'team_1', servers: [{ address: B, fingerprint: B_FP }] })
+  const secondary = new FakeServer()
+  secondary.next = 100 // its own ids: a grant id of one server is not one of the other's
+  s.team.secondaries.set(B, secondary)
+  return { ...s, secondary }
+}
+
+test('each server issues its own grant for a phone, and the phone is told both, the primary’s first', async () => {
+  const s = withSecondary({ devices: [PHONES[0]], relay: true })
+  s.remote.hello('phoneA')
+  await settle(s.service)
+  assert.equal(s.server.grants.size, 1)
+  assert.equal(s.secondary.grants.size, 1)
+  const relays = s.remote.provider?.('phoneA') ?? []
+  assert.deepEqual(relays.map((r) => r.url), [MEMBERSHIP.server.address, B])
+  assert.equal(relays[1].fp, B_FP)
+  assert.deepEqual(s.service.view().phones, { withGrant: 1, paired: 1 })
+})
+
+test('one server at its grant limit does not stop the other, and the note names it', async () => {
+  const s = withSecondary({ devices: [PHONES[0]], relay: true })
+  s.server.limit = 0
+  await settle(s.service)
+  assert.equal(s.secondary.grants.size, 1)
+  assert.deepEqual((s.remote.provider?.('phoneA') ?? []).map((r) => r.url), [B])
+  assert.equal(s.service.view().limitReached, true)
+  assert.deepEqual(s.service.view().limitServers, [MEMBERSHIP.server.address])
+})
+
+test('a tunnel the secondary announces opens its leg to the secondary’s stored address and pin', async () => {
+  // Control: the membership's address (as before) → the leg goes to the primary.
+  const s = withSecondary({ devices: [PHONES[0]], relay: true })
+  await settle(s.service)
+  const grant = [...s.secondary.grants.keys()][0]
+  s.team.events.get('relay.incoming')?.({ tunnel: 't_9', grant, expiresAt: 0 }, B)
+  await tick()
+  assert.equal(s.legs.length, 1)
+  assert.equal(s.legs[0].server, B)
+  assert.equal(s.legs[0].fingerprint, B_FP)
+})
+
+test('a grant one server issued, announced by the other, is refused there', async () => {
+  const s = withSecondary({ devices: [PHONES[0]], relay: true })
+  await settle(s.service)
+  const primaryGrant = [...s.server.grants.keys()][0]
+  s.team.events.get('relay.incoming')?.({ tunnel: 't_9', grant: primaryGrant, expiresAt: 0 }, B)
+  await tick()
+  assert.equal(s.legs.length, 0)
+  assert.equal(s.secondary.requests.filter((r) => r.m === 'relay.refuse').length, 1, 'refused on the announcing server')
+})
+
+test('a secondary answering AUTH_FAILED on a leg is set aside, and the credential stays', async () => {
+  const s = withSecondary({ devices: [PHONES[0]], relay: true })
+  await settle(s.service)
+  const grant = [...s.secondary.grants.keys()][0]
+  s.team.events.get('relay.incoming')?.({ tunnel: 't_9', grant, expiresAt: 0 }, B)
+  await tick()
+  s.legs[0].onEnd({ kind: 'refused', code: 'AUTH_FAILED' })
+  assert.deepEqual(s.team.refused, [B])
+  assert.ok(s.secrets.has(SECRET_NAME))
+})
+
+test('a paused secondary’s grant is not told to the phone, and comes back when it is listed again', async () => {
+  const s = withSecondary({ devices: [PHONES[0]], relay: true })
+  await settle(s.service)
+  assert.equal((s.remote.provider?.('phoneA') ?? []).length, 2)
+  s.teamStore.setServers({ teamId: 'team_1', servers: [] })
+  assert.deepEqual((s.remote.provider?.('phoneA') ?? []).map((r) => r.url), [MEMBERSHIP.server.address])
+  s.teamStore.setServers({ teamId: 'team_1', servers: [{ address: B, fingerprint: B_FP }] })
+  assert.equal((s.remote.provider?.('phoneA') ?? []).length, 2, 'kept while paused')
+  s.service.settleServer(B)
+  assert.equal((s.remote.provider?.('phoneA') ?? []).length, 1, 'forgotten when settled')
 })

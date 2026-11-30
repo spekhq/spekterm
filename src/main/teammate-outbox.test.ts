@@ -69,6 +69,35 @@ class FakeTeam implements TeamPort {
     if (next) return next(p)
     return Promise.resolve(ok(p))
   }
+
+  // ---- The team's servers (`team-server-failover`) ----
+
+  /** Secondaries after the stamp's server, in order. */
+  secondaries: string[] = []
+  /** Which servers are up; unset: the stamp's server alone, while `isConnected`. */
+  serversUp: Set<string> | null = null
+  /** Each down server's `downSince`; absent: 0 (long ago). */
+  down = new Map<string, number>()
+  /** The server each `handoff.send` went to. */
+  sentTo: string[] = []
+
+  #up(server: string): boolean {
+    return this.serversUp ? this.serversUp.has(server) : this.isConnected && server === this.stamp?.server
+  }
+  preferredServer(m: string): string | null {
+    if (!this.ops.includes(m) || !this.stamp) return null
+    return [this.stamp.server, ...this.secondaries].find((s) => this.#up(s)) ?? null
+  }
+  available(server: string, m: string): boolean {
+    return this.ops.includes(m) && this.#up(server)
+  }
+  downSince(server: string): number | null {
+    return this.#up(server) ? null : (this.down.get(server) ?? 0)
+  }
+  requestOn(server: string, m: string, p: Record<string, unknown>): Promise<Answer> {
+    if (m === 'handoff.send') this.sentTo.push(server)
+    return this.request(m, p)
+  }
 }
 
 function ok(_p: Record<string, unknown>, deviceCount = 1): Answer {
@@ -758,5 +787,208 @@ describe('receipts after reading (task 2.4)', () => {
     assert.equal(h.outbox.loadIssue(), 'damaged')
     assert.equal(h.outbox.list().length, 0)
     assert.ok(fs.readdirSync(base).some((name) => name.startsWith('team-outgoing.json.damaged-')))
+  })
+})
+
+describe('more than one server (team-server-failover, design D7)', () => {
+  const SECONDARY = 'wss://team-b2.example:8443'
+  const multi = (): FakeTeam => {
+    const team = new FakeTeam()
+    team.secondaries = [SECONDARY]
+    team.serversUp = new Set([A.server, SECONDARY])
+    return team
+  }
+  const clientIds = (team: FakeTeam): string[] => team.requests.filter((r) => r.m === 'handoff.send').map((r) => (r.p as { clientId: string }).clientId)
+
+  it('a handoff confirmed while the primary is down goes through the secondary, and its receipt is not held', async () => {
+    const team = multi()
+    team.serversUp = new Set([SECONDARY])
+    const h = harness({ team })
+    await h.deliver('a.json', toSam)
+    await h.outbox.send(h.outbox.list()[0].id)
+    await settle(h)
+    assert.deepEqual(team.sentTo, [SECONDARY])
+    assert.equal(h.receipt('a.json')?.status, 'sent')
+    assert.equal(h.recorded[0].via, SECONDARY)
+  })
+
+  it('a lost answer moves to the secondary after 60 s of the primary down, and not before', async () => {
+    // Control: resend at once on whatever is preferred → the secondary gets it before 60 s.
+    const team = multi()
+    const h = harness({ team })
+    await h.deliver('a.json', toSam)
+    team.answers.push(async () => {
+      team.serversUp = new Set([SECONDARY])
+      team.down.set(A.server, h.now.value)
+      throw new Error('connection ended')
+    })
+    await h.outbox.send(h.outbox.list()[0].id)
+    await settle(h)
+    h.now.value += 59_000
+    h.outbox.pump()
+    await settle(h)
+    assert.deepEqual(team.sentTo, [A.server], 'not before 60 s')
+    h.now.value += 1_000
+    h.outbox.pump()
+    await settle(h)
+    assert.deepEqual(team.sentTo, [A.server, SECONDARY])
+    const [first, second] = clientIds(team)
+    assert.equal(first, second, 'the same clientId')
+    assert.equal(h.receipt('a.json')?.status, 'sent')
+  })
+
+  it('after a restart the clock starts again: a healthy primary still gets the resend', async () => {
+    // Control: count the 60 s from the attempt's time on disk → the secondary, up a moment earlier, gets it.
+    const team = multi()
+    const h = harness({ team })
+    await h.deliver('a.json', toSam)
+    team.answers.push(lost)
+    await h.outbox.send(h.outbox.list()[0].id)
+    await settle(h)
+    h.now.value += 60 * 60_000
+    // The restart: the secondary authenticated a moment before the primary, which this run saw down just now.
+    team.serversUp = new Set([SECONDARY])
+    team.down.set(A.server, h.now.value)
+    h.restart()
+    await settle(h)
+    assert.deepEqual(team.sentTo, [A.server])
+    team.serversUp = new Set([A.server, SECONDARY])
+    h.outbox.pump()
+    await settle(h)
+    assert.deepEqual(team.sentTo, [A.server, A.server])
+  })
+
+  it('the primary back within 60 s gets the resend, and nothing goes to the secondary', async () => {
+    const team = multi()
+    const h = harness({ team })
+    await h.deliver('a.json', toSam)
+    team.answers.push(async () => {
+      team.serversUp = new Set([SECONDARY])
+      team.down.set(A.server, h.now.value)
+      throw new Error('connection ended')
+    })
+    await h.outbox.send(h.outbox.list()[0].id)
+    await settle(h)
+    h.now.value += 20_000
+    team.serversUp = new Set([A.server, SECONDARY])
+    h.outbox.pump()
+    await settle(h)
+    assert.deepEqual(team.sentTo, [A.server, A.server])
+  })
+
+  it('a lost answer does not hold back the next confirmed handoff', async () => {
+    // Control: stop the queue on a lost answer (as before) → the second item waits.
+    const team = multi()
+    const h = harness({ team })
+    await h.deliver('a.json', toSam)
+    await h.deliver('b.json', { ...toSam, title: 'second' })
+    team.answers.push(async () => {
+      team.serversUp = new Set([SECONDARY])
+      team.down.set(A.server, h.now.value)
+      throw new Error('connection ended')
+    })
+    const [first, second] = h.outbox.list()
+    await h.outbox.send(first.id)
+    await settle(h)
+    await h.outbox.send(second.id)
+    await settle(h)
+    assert.deepEqual(team.sentTo, [A.server, SECONDARY])
+    assert.equal(h.receipt('b.json')?.status, 'sent')
+  })
+
+  it('RATE_LIMITED from the second server keeps Discard away, also after the first said not stored before', async () => {
+    // Control: keep the primary's earlier "not stored" across its later request → Discard is offered here.
+    const team = multi()
+    const h = harness({ team })
+    await h.deliver('a.json', toSam)
+    team.answers.push(fail('RATE_LIMITED', { retryAt: h.now.value + 1_000 }))
+    await h.outbox.send(h.outbox.list()[0].id)
+    await settle(h)
+    assert.equal(h.outbox.list()[0].canDiscard, true, 'nothing stored anywhere yet')
+    h.now.value += 2_000
+    team.answers.push(async () => {
+      team.serversUp = new Set([SECONDARY])
+      team.down.set(A.server, h.now.value)
+      throw new Error('connection ended')
+    })
+    h.outbox.pump()
+    await settle(h)
+    h.now.value += 61_000
+    team.answers.push(fail('RATE_LIMITED', { retryAt: h.now.value + 60_000 }))
+    h.outbox.pump()
+    await settle(h)
+    assert.deepEqual(team.sentTo, [A.server, A.server, SECONDARY])
+    assert.equal(h.outbox.list()[0].canDiscard, false, 'the primary may hold it')
+    assert.equal(h.outbox.list()[0].phase, 'rate-limited')
+  })
+
+  it('a refusal from the second server keeps it confirmed and held; a revocation then says SEND_UNCERTAIN', async () => {
+    // Control: today's `refused` on any refusal → a permanent `rejected` receipt and no SEND_UNCERTAIN.
+    const team = multi()
+    const h = harness({ team })
+    await h.deliver('a.json', toSam)
+    team.answers.push(async () => {
+      team.serversUp = new Set([SECONDARY])
+      team.down.set(A.server, h.now.value)
+      throw new Error('connection ended')
+    })
+    await h.outbox.send(h.outbox.list()[0].id)
+    await settle(h)
+    h.now.value += 61_000
+    team.answers.push(fail('RECIPIENT_UNKNOWN'))
+    h.outbox.pump()
+    await settle(h)
+    const item = h.outbox.list()[0]
+    assert.equal(item.state, 'confirmed')
+    assert.equal(item.refusal, 'RECIPIENT_UNKNOWN')
+    assert.equal(item.canDismiss, false)
+    assert.equal(item.canDiscard, false)
+    assert.equal(h.receipt('a.json')?.status, 'held')
+    h.outbox.pump()
+    await settle(h)
+    assert.equal(team.sentTo.length, 2, 'not resent to the server that refused it')
+    team.stamp = null
+    h.outbox.credentialDiscarded()
+    await settle(h)
+    assert.equal(h.receipt('a.json')?.code, 'SEND_UNCERTAIN')
+    assert.equal(h.receipt('a.json')?.permanent, true)
+  })
+
+  it('a refusal pending on the primary is resolved when the primary answers', async () => {
+    const team = multi()
+    const h = harness({ team })
+    await h.deliver('a.json', toSam)
+    team.answers.push(async () => {
+      team.serversUp = new Set([SECONDARY])
+      team.down.set(A.server, h.now.value)
+      throw new Error('connection ended')
+    })
+    await h.outbox.send(h.outbox.list()[0].id)
+    await settle(h)
+    h.now.value += 61_000
+    team.answers.push(fail('RECIPIENT_UNKNOWN'))
+    h.outbox.pump()
+    await settle(h)
+    team.serversUp = new Set([A.server, SECONDARY])
+    h.outbox.pump()
+    await settle(h)
+    assert.deepEqual(team.sentTo, [A.server, SECONDARY, A.server])
+    assert.equal(h.receipt('a.json')?.status, 'sent', 'the primary had stored it')
+  })
+
+  it('attemptedVia is on disk before the request, and a single server never writes it', async () => {
+    const team = multi()
+    team.serversUp = new Set([SECONDARY])
+    const h = harness({ team })
+    await h.deliver('a.json', toSam)
+    await h.outbox.send(h.outbox.list()[0].id)
+    await settle(h)
+    assert.match(team.requests[0].fileAtRequest ?? '', /"attemptedVia": \[\s*"wss:\/\/team-b2\.example:8443"\s*\]/)
+    const single = harness()
+    await single.deliver('b.json', toSam)
+    single.team.answers.push(lost)
+    await single.outbox.send(single.outbox.list()[0].id)
+    await settle(single)
+    assert.doesNotMatch(fs.readFileSync(single.team.file, 'utf8'), /attemptedVia|notStoredOn/)
   })
 })

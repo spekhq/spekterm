@@ -15,6 +15,10 @@ import path from 'node:path'
  *   Every other update goes through `updateMembership`, whose patch type cannot name `server`.
  * - A damaged file is set aside and reads as no membership (`loadIssue` says so); the caller then discards the
  *   secret, which has no address it could be sent to.
+ * - **The team's other servers** (`team-server-failover`, design D2): `teamId`, `servers` and `unlisted` are written
+ *   only by `setServers`, whose only caller is the primary link's adoption of a `join` / `hello` answer in
+ *   `team-service.ts` (`scripts/secret-scope.test.mjs`). They are credential destinations like `server`, so
+ *   `updateMembership`'s patch cannot name them. `teamId` is not under `team`: a `hello` replaces `team` whole.
  */
 
 export const TEAM_FILE_VERSION = 1
@@ -27,8 +31,25 @@ export interface TeamMember {
   deviceCount?: number
 }
 
+/** A secondary server of the team, as the primary listed it (`team-servers`). */
+export interface TeamServer {
+  address: string
+  fingerprint?: string
+}
+
+/** A secondary the primary listed before and no longer lists, and since when (design D14). */
+export interface UnlistedServer extends TeamServer {
+  since: number
+}
+
 export interface Membership {
   server: { address: string; fingerprint?: string }
+  /** The team id of the primary's last answer (spekterm-server 0.5.0 and later). */
+  teamId?: string
+  /** The secondaries of the primary's latest answer, in its order. */
+  servers?: TeamServer[]
+  /** Secondaries dropped from the primary's list, kept so their records can resume or be settled (design D14). */
+  unlisted?: UnlistedServer[]
   team: { name: string }
   member: { id: string; handle: string; displayName: string; deviceCount: number }
   device: { id: string; name: string }
@@ -77,6 +98,27 @@ function record(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null
 }
 
+const FINGERPRINT = /^[0-9A-F]{64}$/
+
+function parseServer(raw: unknown): TeamServer | null {
+  const s = record(raw)
+  if (!s || !isString(s.address) || !s.address.startsWith('wss://')) return null
+  if (s.fingerprint !== undefined && !(isString(s.fingerprint) && FINGERPRINT.test(s.fingerprint))) return null
+  return { address: s.address, ...(isString(s.fingerprint) ? { fingerprint: s.fingerprint } : {}) }
+}
+
+function parseUnlisted(raw: unknown): UnlistedServer | null {
+  const server = parseServer(raw)
+  const since = record(raw)?.since
+  return server && typeof since === 'number' && Number.isFinite(since) ? { ...server, since } : null
+}
+
+/** Entries read one by one: a damaged entry is dropped alone. */
+function parseList<T>(raw: unknown, parse: (value: unknown) => T | null): T[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  return raw.map(parse).filter((x): x is T => x !== null)
+}
+
 function parseMember(raw: unknown): TeamMember | null {
   const m = record(raw)
   if (!m || !isString(m.id) || !isString(m.handle) || !isString(m.displayName)) return null
@@ -92,7 +134,7 @@ function parseMembership(raw: unknown): Membership | null | 'invalid' {
   const member = record(m.member)
   const device = record(m.device)
   if (!server || !isString(server.address) || !server.address.startsWith('wss://')) return 'invalid'
-  if (server.fingerprint !== undefined && !(isString(server.fingerprint) && /^[0-9A-F]{64}$/.test(server.fingerprint))) {
+  if (server.fingerprint !== undefined && !(isString(server.fingerprint) && FINGERPRINT.test(server.fingerprint))) {
     return 'invalid'
   }
   if (!team || !isString(team.name)) return 'invalid'
@@ -106,8 +148,13 @@ function parseMembership(raw: unknown): Membership | null | 'invalid' {
   if (ms && Array.isArray(ms.list) && typeof ms.fetchedAt === 'number') {
     members = { list: ms.list.map(parseMember).filter((x): x is TeamMember => x !== null), fetchedAt: ms.fetchedAt }
   }
+  const servers = parseList(m.servers, parseServer)
+  const unlisted = parseList(m.unlisted, parseUnlisted)
   return {
     server: { address: server.address, ...(isString(server.fingerprint) ? { fingerprint: server.fingerprint } : {}) },
+    ...(isString(m.teamId) ? { teamId: m.teamId } : {}),
+    ...(servers && servers.length > 0 ? { servers } : {}),
+    ...(unlisted && unlisted.length > 0 ? { unlisted } : {}),
     team: { name: team.name },
     member: { id: member.id, handle: member.handle, displayName: member.displayName, deviceCount: member.deviceCount },
     device: { id: device.id, name: device.name },
@@ -199,7 +246,9 @@ export class TeamStore {
   /** **The join's write** — the only one that sets `server`. Clears any stop. */
   setMembership(membership: Membership): void {
     const { stop: _stop, ...rest } = this.#state
-    this.#commit({ ...rest, membership: structuredClone(membership) })
+    // The team's other servers are `setServers`' alone: a join starts without them.
+    const { teamId: _teamId, servers: _servers, unlisted: _unlisted, ...joined } = structuredClone(membership)
+    this.#commit({ ...rest, membership: joined })
   }
 
   /** Updates a held membership; cannot change `server`. No membership: nothing happens. */
@@ -219,6 +268,39 @@ export class TeamStore {
     if (relay === true) next.relay = true
     if (relay === false) delete next.relay
     this.#commit({ ...this.#state, membership: next })
+  }
+
+  /**
+   * **The primary's list** (design D2, D14): the team id and the secondaries of the primary's latest answer, in its
+   * order. A secondary no longer listed moves to `unlisted` with the time; one listed again leaves it. Only the primary
+   * link's adoption in `team-service.ts` calls this. No membership: nothing happens.
+   */
+  setServers(input: { teamId?: string; servers: TeamServer[] }, now: number = Date.now()): void {
+    const current = this.#state.membership
+    if (!current) return
+    const listed = input.servers.map((s) => ({ address: s.address, ...(s.fingerprint ? { fingerprint: s.fingerprint } : {}) }))
+    const names = new Set(listed.map((s) => s.address))
+    const unlisted = (current.unlisted ?? []).filter((u) => !names.has(u.address))
+    for (const old of current.servers ?? []) {
+      if (!names.has(old.address) && !unlisted.some((u) => u.address === old.address)) unlisted.push({ ...old, since: now })
+    }
+    const { teamId: _teamId, servers: _servers, unlisted: _unlisted, ...rest } = structuredClone(current)
+    const next: Membership = {
+      ...rest,
+      ...(input.teamId !== undefined ? { teamId: input.teamId } : {}),
+      ...(listed.length > 0 ? { servers: listed } : {}),
+      ...(unlisted.length > 0 ? { unlisted } : {}),
+    }
+    this.#commit({ ...this.#state, membership: next })
+  }
+
+  /** Forgets unlisted secondaries whose records were settled (design D14). */
+  forgetUnlisted(addresses: readonly string[]): void {
+    const current = this.#state.membership
+    if (!current?.unlisted) return
+    const remaining = current.unlisted.filter((u) => !addresses.includes(u.address))
+    const { unlisted: _unlisted, ...rest } = structuredClone(current)
+    this.#commit({ ...this.#state, membership: { ...rest, ...(remaining.length > 0 ? { unlisted: remaining } : {}) } })
   }
 
   /** Removes the membership, recording why (design D4: this file is written before the secret is removed). */

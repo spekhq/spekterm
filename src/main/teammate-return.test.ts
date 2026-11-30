@@ -41,6 +41,17 @@ class FakeTeam implements ReturnTeamPort {
     if (next) return next(p)
     return Promise.resolve({ ok: true, r: m === 'handoff.update' ? { status: p.status } : {} })
   }
+  /** Which servers are up (unset: the stamp's server alone, while `isConnected`). */
+  serversUp: Set<string> | null = null
+  /** The server of each request, in order. */
+  servers: string[] = []
+  linkUp(server: string): boolean {
+    return this.serversUp ? this.serversUp.has(server) : this.isConnected && server === this.stamp?.server
+  }
+  requestOn(server: string, m: string, p: Record<string, unknown>): Promise<Answer> {
+    this.servers.push(server)
+    return this.request(m, p)
+  }
 }
 
 const fail = (code: string): (() => Promise<Answer>) => () => Promise.resolve({ ok: false, e: { code, message: code } })
@@ -279,3 +290,55 @@ describe('teammate-return: declining (D9)', () => {
   })
 })
 
+
+describe('more than one server (team-server-failover, design D8)', () => {
+  const B = 'wss://team-b2.example:8443'
+
+  it('a report waits for its own server while another is connected', async () => {
+    // Control: send on the preferred (any connected) server → `taken` reaches the primary.
+    const team = new FakeTeam()
+    team.serversUp = new Set([A.server])
+    const h = make({ team })
+    h.ret.link({ handoffId: 'h1', sessionId: 's1', stamp: { ...STAMP, via: B }, title: 'Fix billing export', senderName: 'Sam Lee' })
+    h.ret.queue('h1', { status: 'taken' })
+    await h.ret.idle()
+    assert.deepEqual(updates(team), [])
+    team.serversUp = new Set([A.server, B])
+    h.ret.connected()
+    await h.ret.idle()
+    assert.deepEqual(team.servers, [B])
+    assert.deepEqual(updates(team), [{ id: 'h1', status: 'taken' }])
+  })
+
+  it('a report for one server does not hold back another server', async () => {
+    const team = new FakeTeam()
+    team.serversUp = new Set([A.server])
+    const h = make({ team })
+    h.ret.link({ handoffId: 'h1', sessionId: 's1', stamp: { ...STAMP, via: B }, title: 'One', senderName: 'Sam Lee' })
+    linked(h, 'h2')
+    h.ret.queue('h1', { status: 'taken' })
+    h.ret.queue('h2', { status: 'taken' })
+    await h.ret.idle()
+    assert.deepEqual(updates(team), [{ id: 'h2', status: 'taken' }])
+  })
+
+  it('a server unlisted for 30 days stops its waiting reports with the trace', async () => {
+    const team = new FakeTeam()
+    team.serversUp = new Set([A.server])
+    const h = make({ team })
+    h.ret.link({ handoffId: 'h1', sessionId: 's1', stamp: { ...STAMP, via: B }, title: 'Fix billing export', senderName: 'Sam Lee' })
+    h.ret.queue('h1', { status: 'done', text: 'R' })
+    await h.ret.idle()
+    h.ret.settleServer(B)
+    assert.deepEqual(h.stops.map((s) => [s.handoffId, s.code, s.unsent]), [['h1', 'SERVER_UNLISTED', 1]])
+  })
+
+  it('an entry from before the upgrade reports to the primary, and a single server writes no via', async () => {
+    const h = make()
+    linked(h)
+    h.ret.queue('h1', { status: 'taken' })
+    await h.ret.idle()
+    assert.deepEqual(h.team.servers, [A.server])
+    assert.doesNotMatch(fs.readFileSync(h.file, 'utf8'), /"via"/)
+  })
+})

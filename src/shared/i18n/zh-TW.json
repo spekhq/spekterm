@@ -1158,6 +1158,7 @@
     "member": "你",
     "device": "這台裝置",
     "server": "Server",
+    "joinedServer": "加入時的 server",
     "pinned": "已釘選憑證",
     "members": "成員",
     "membersFetched": "取得於 {{when}}",
@@ -1168,6 +1169,7 @@
       "statement": "離開這台電腦所在的網路時，已配對的手機可以經團隊的伺服器連進來。伺服器只轉送加密過的連線、看不到內容；它看得到是哪支手機、什麼時候、傳了多少。只有在手機要求時，這台電腦才會連到伺服器。配對仍然只能直連。",
       "phones": "{{paired}} 支已配對的手機中，有 {{withGrant}} 支可以經伺服器連進來。",
       "limit": "{{paired}} 支已配對的手機中，有 {{withGrant}} 支可以經伺服器連進來：伺服器不再為這台裝置發更多通行證。",
+      "limitServers": "{{paired}} 支已配對的手機中，有 {{withGrant}} 支可以經團隊連進來：{{servers}} 不再為這台裝置發更多通行證。",
       "blockedRemoteOff": "遠端存取關著，所以沒有手機連得進來。",
       "blockedServer": "團隊伺服器已不再提供這項功能，手機無法經它連進來。"
     },
@@ -1185,6 +1187,30 @@
     "removeLocallyStatement": "在團隊管理者撤銷之前，server 仍會列出這台裝置。",
     "removeLocallyConfirm": "移除",
     "pasteNew": "貼上新的邀請",
+      "servers": {
+        "label": "伺服器",
+        "role": {
+          "primary": "主要",
+          "secondary": "次要"
+        },
+        "state": {
+          "connected": "已連線",
+          "connecting": "連線中",
+          "reconnecting": "重新連線中"
+        },
+        "setAside": "未使用：{{reason}}",
+        "reason": {
+          "REFUSED": "它拒絕了這台裝置",
+          "TEAM_MISMATCH": "它屬於另一個團隊",
+          "PIN_MISMATCH": "它的憑證變了",
+          "UNSUPPORTED_VERSION": "它使用不同的協定版本",
+          "UNSUPPORTED_VERSION_spekterm": "它使用較新的協定版本：請更新 spekterm",
+          "UNSUPPORTED_VERSION_server": "它使用較舊的協定版本：需要它的管理者升級",
+          "FAULT": "spekterm 和它無法互相理解"
+        },
+        "reconnectingAt": "重新連線中，下次嘗試 {{when}}",
+        "stillWorks": "團隊仍可透過其他伺服器運作。沒有使用的那台可能需要它的管理者修正；spekterm 之後會再試。"
+      },
     "notify": {
       "title": "團隊「{{team}}」",
       "REPLACED": "另一個 spekterm 正在使用這台裝置的憑證，所以這邊停下來了。",
@@ -1192,7 +1218,12 @@
       "FAULT": "spekterm 和團隊 server 無法理解彼此。",
       "PIN_MISMATCH": "server 的憑證變了。你需要一份新的裝置邀請。",
       "CREDENTIAL_UNAVAILABLE": "在這台電腦上找不到團隊憑證。",
-      "REVOKED": "這台裝置已被移出團隊。"
+      "REVOKED": "這台裝置已被移出團隊。",
+      "setAside": {
+        "REFUSED": "團隊伺服器 {{server}} 拒絕了這台裝置。團隊仍可透過其他伺服器運作；可能需要由它的管理者修正。",
+        "TEAM_MISMATCH": "伺服器 {{server}} 屬於另一個團隊，因此不使用它。團隊仍可透過其他伺服器運作。",
+        "PIN_MISMATCH": "團隊伺服器 {{server}} 的憑證變了，因此不使用它。團隊仍可透過其他伺服器運作。"
+      }
     }
   },
   "quickReplies": {

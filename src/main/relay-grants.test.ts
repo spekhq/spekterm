@@ -10,6 +10,9 @@ import { Secret, SecretStore } from './secret-store'
 
 const BINDING = { server: 'wss://team.example.com', device: 'd_1' }
 const SERVER = { address: 'wss://team.example.com', fingerprint: 'A'.repeat(64) }
+
+/** The phone's single grant against a one-server team (the primary), as the protocol's `relay` field. */
+const relayOf = (grants: RelayGrants, phone: string) => grants.relaysFor(phone, [{ via: '', ...SERVER }])[0] ?? null
 const SECRET = 'grant-secret-0123456789abcdefghijklmnop'
 
 function setup(): { dir: string; file: string; secrets: SecretStore } {
@@ -34,7 +37,7 @@ test('a grant round-trips through the secrets file with its real secret', () => 
   grants.load(BINDING)
   grants.add({ phone: 'phoneA', id: 'g_1', secret: SECRET, name: 'Pixel' })
   const again = reloaded(file)
-  assert.deepEqual(again.relayFor('phoneA', SERVER), { url: SERVER.address, fp: SERVER.fingerprint, grant: 'g_1', secret: SECRET })
+  assert.deepEqual(relayOf(again, 'phoneA'), { url: SERVER.address, fp: SERVER.fingerprint, grant: 'g_1', secret: SECRET })
 })
 
 test('control: serializing wrapped secrets with JSON.stringify writes the redaction, not the secret', () => {
@@ -58,7 +61,7 @@ test('a write that throws leaves the grants as they were', (t) => {
     fs.chmodSync(dir, 0o700)
   }
   assert.equal(grants.activeFor('phoneB'), undefined)
-  assert.equal(grants.relayFor('phoneA', SERVER)?.grant, 'g_1')
+  assert.equal(relayOf(grants, 'phoneA')?.grant, 'g_1')
 })
 
 test('grants made for another membership are discarded', () => {
@@ -67,7 +70,7 @@ test('grants made for another membership are discarded', () => {
   grants.load(BINDING)
   grants.add({ phone: 'phoneA', id: 'g_1', secret: SECRET, name: 'Pixel' })
   const otherDevice = reloaded(file, { ...BINDING, device: 'd_2' })
-  assert.equal(otherDevice.relayFor('phoneA', SERVER), null)
+  assert.equal(relayOf(otherDevice, 'phoneA'), null)
   assert.equal(otherDevice.list().length, 0)
   const check = new SecretStore(file)
   check.load()
@@ -92,8 +95,8 @@ test('a grant marked to be revoked is never given to its phone', () => {
   grants.load(BINDING)
   grants.add({ phone: 'phoneA', id: 'g_1', secret: SECRET, name: 'Pixel' })
   assert.equal(grants.markRevoke('g_1'), true)
-  assert.equal(grants.relayFor('phoneA', SERVER), null)
-  assert.equal(reloaded(file).relayFor('phoneA', SERVER), null)
+  assert.equal(relayOf(grants, 'phoneA'), null)
+  assert.equal(relayOf(reloaded(file), 'phoneA'), null)
   assert.equal(reloaded(file).byId('g_1')?.state, 'revoke')
 })
 
@@ -103,7 +106,7 @@ test('a second active grant for a phone retires the first', () => {
   grants.load(BINDING)
   grants.add({ phone: 'phoneA', id: 'g_1', secret: SECRET, name: 'Pixel' })
   grants.add({ phone: 'phoneA', id: 'g_2', secret: 'second-secret', name: 'Pixel' })
-  assert.equal(grants.relayFor('phoneA', SERVER)?.grant, 'g_2')
+  assert.equal(relayOf(grants, 'phoneA')?.grant, 'g_2')
   assert.equal(grants.byId('g_1')?.state, 'revoke')
 })
 
@@ -126,4 +129,67 @@ test('the secret is in no other file under the user-data directory', () => {
   grants.add({ phone: 'phoneA', id: 'g_1', secret: SECRET, name: 'Pixel' })
   const holders = fs.readdirSync(dir).filter((name) => fs.readFileSync(path.join(dir, name), 'utf8').includes(SECRET))
   assert.deepEqual(holders, [path.basename(file)])
+})
+
+// ---- One grant per phone per server (`team-server-failover`, design D10) ----
+
+const SECONDARY = { via: 'wss://b.example.com', address: 'wss://b.example.com', fingerprint: 'C'.repeat(64) }
+const blobOf = (file: string): { v: number; grants: Record<string, unknown>[] } => {
+  const secrets = new SecretStore(file)
+  secrets.load()
+  return JSON.parse(secrets.get(RELAY_SECRET_NAME)?.reveal() ?? '{}')
+}
+
+test('with only the primary’s grants the blob stays version 1', () => {
+  // Control: always write version 2 → an older spekterm discards every grant (`load` refuses `v` other than 1).
+  const { file, secrets } = setup()
+  const grants = new RelayGrants(secrets)
+  grants.load(BINDING)
+  grants.add({ phone: 'phoneA', id: 'g_1', secret: SECRET, name: 'Pixel' })
+  assert.equal(blobOf(file).v, 1)
+  assert.equal('via' in blobOf(file).grants[0], false)
+  assert.equal(relayOf(reloaded(file), 'phoneA')?.secret, SECRET)
+})
+
+test('a secondary’s grant makes it version 2, and back to version 1 when it goes', () => {
+  const { file, secrets } = setup()
+  const grants = new RelayGrants(secrets)
+  grants.load(BINDING)
+  grants.add({ phone: 'phoneA', id: 'g_1', secret: SECRET, name: 'Pixel' })
+  grants.add({ phone: 'phoneA', via: SECONDARY.via, id: 'g_9', secret: 'second-secret', name: 'Pixel' })
+  assert.equal(blobOf(file).v, 2)
+  const again = reloaded(file)
+  assert.deepEqual(
+    again.relaysFor('phoneA', [{ via: '', ...SERVER }, SECONDARY]).map((r) => [r.url, r.grant, r.secret]),
+    [
+      [SERVER.address, 'g_1', SECRET],
+      [SECONDARY.address, 'g_9', 'second-secret'],
+    ],
+  )
+  assert.equal(again.activeFor('phoneA')?.id, 'g_1', 'a second server’s grant does not replace the primary’s')
+  grants.remove('g_9', SECONDARY.via)
+  assert.equal(blobOf(file).v, 1)
+})
+
+test('the phone’s grants follow the order of the servers given, and a server not given is left out', () => {
+  const { secrets } = setup()
+  const grants = new RelayGrants(secrets)
+  grants.load(BINDING)
+  grants.add({ phone: 'phoneA', via: SECONDARY.via, id: 'g_9', secret: 's9', name: 'Pixel' })
+  grants.add({ phone: 'phoneA', id: 'g_1', secret: 's1', name: 'Pixel' })
+  assert.deepEqual(grants.relaysFor('phoneA', [{ via: '', ...SERVER }, SECONDARY]).map((r) => r.grant), ['g_1', 'g_9'])
+  assert.deepEqual(grants.relaysFor('phoneA', [{ via: '', ...SERVER }]).map((r) => r.grant), ['g_1'], 'a paused server')
+})
+
+test('a version 2 blob is redacted like version 1', () => {
+  const { dir, secrets } = setup()
+  const grants = new RelayGrants(secrets)
+  grants.load(BINDING)
+  grants.add({ phone: 'phoneA', via: SECONDARY.via, id: 'g_9', secret: SECRET, name: 'Pixel' })
+  assert.doesNotMatch(JSON.stringify(grants), new RegExp(SECRET))
+  assert.doesNotMatch(inspect(grants, { depth: 6 }), new RegExp(SECRET))
+  for (const name of fs.readdirSync(dir)) {
+    if (name === 'secrets.json') continue
+    assert.doesNotMatch(fs.readFileSync(path.join(dir, name), 'utf8'), new RegExp(SECRET), name)
+  }
 })

@@ -41,8 +41,22 @@ class FakeTeam implements InboxTeamPort {
   deviceId(): string | null {
     return this.device
   }
-  request(_m: string, p: Record<string, unknown>): Promise<Answer> {
+  /** Secondaries, and which servers are up (unset: the stamp's server alone, while `isConnected`). */
+  serversUp: Set<string> | null = null
+  /** The server of each acknowledgement, in order. */
+  ackServers: string[] = []
+  #up(server: string): boolean {
+    return this.serversUp ? this.serversUp.has(server) : this.isConnected && server === this.stamp?.server
+  }
+  available(server: string, m: string): boolean {
+    return this.#up(server) && this.ops.includes(m)
+  }
+  linkUp(server: string): boolean {
+    return this.#up(server)
+  }
+  requestOn(server: string, _m: string, p: Record<string, unknown>): Promise<Answer> {
     const id = p.id as string
+    this.ackServers.push(server)
     this.acks.push({ id, storedAtAck: fs.existsSync(this.file) ? fs.readFileSync(this.file, 'utf8') : null })
     if (this.autoAnswer) return Promise.resolve(this.autoAnswer(id))
     return new Promise((resolve, reject) => this.pending.push({ id, resolve, reject }))
@@ -418,9 +432,12 @@ describe('which handoffs may be reported on (teammate-handoff-return D8, task 3.
     await h.inbox.idle()
     h.team.device = 'd_new'
     assert.equal(h.inbox.reportable('h_r5'), null)
-    h.team.device = 'd_laptop'
-    h.team.ops = ['handoff.send', 'handoff.received']
-    assert.equal(h.inbox.reportable('h_r5'), null)
+    // Whether the server takes reports is read when the acknowledgement is answered (`team-server-failover` D8).
+    const g = harness()
+    g.team.ops = ['handoff.send', 'handoff.received']
+    g.inbox.incoming(offer('h_r6'))
+    await g.inbox.idle()
+    assert.equal(g.inbox.reportable('h_r6'), null)
   })
 })
 
@@ -435,3 +452,156 @@ describe('the phone does not see which items may be declined (teammate-handoff-r
   })
 })
 
+
+describe('more than one server (team-server-failover, design D8)', () => {
+  const B = 'wss://team-b2.example:8443'
+  const multi = (): FakeTeam => {
+    const team = new FakeTeam()
+    team.serversUp = new Set([A.server, B])
+    return team
+  }
+
+  it('a copy offered by a secondary after the first was shown is acknowledged there and not shown', async () => {
+    // Control: `#strip` dropping `clientId` and the sender → the second copy is not recognised and shows twice.
+    const h = harness({ team: multi() })
+    h.inbox.incoming(offer('h_p1', { clientId: 'c_1' }), A.server)
+    await h.inbox.idle()
+    assert.equal(h.arrivals.length, 1)
+    h.inbox.incoming(offer('h_s1', { clientId: 'c_1' }), B)
+    await h.inbox.idle()
+    assert.equal(h.arrivals.length, 1, 'still one item')
+    assert.deepEqual(h.team.ackServers, [A.server, B])
+    assert.equal(h.inbox.entries().find((e) => e.id === 'h_s1')?.state, 'duplicate')
+    assert.equal(h.inbox.reportable('h_s1'), null)
+  })
+
+  it("a copy whose acknowledgement hangs on a dead server does not hide the handoff", async () => {
+    // Control: first stored wins → the secondary's copy is hidden and nothing is shown while the primary is dead.
+    const team = multi()
+    team.autoAnswer = null
+    const h = harness({ team })
+    h.inbox.incoming(offer('h_p2', { clientId: 'c_2' }), A.server)
+    await h.inbox.idle()
+    h.inbox.incoming(offer('h_s2', { clientId: 'c_2' }), B)
+    await h.inbox.idle()
+    // The secondary answers; the primary's acknowledgement never does.
+    const pendingB = team.pending.findIndex((p) => p.id === 'h_s2')
+    team.pending.splice(pendingB, 1)[0].resolve({ ok: true, r: {} })
+    await h.inbox.idle()
+    assert.equal(h.arrivals.length, 1)
+    assert.equal(h.arrivals[0], intakeId('h_s2'))
+    assert.equal(h.inbox.reportable('h_s2')?.via, B, 'reports go to the secondary')
+    // The primary answers later: its copy stays hidden.
+    team.answer({ ok: true, r: {} })
+    await h.inbox.idle()
+    assert.equal(h.arrivals.length, 1)
+    assert.equal(h.inbox.entries().find((e) => e.id === 'h_p2')?.state, 'duplicate')
+  })
+
+  it('a copy shown because its server lost it keeps the later acknowledged copy hidden and unreported', async () => {
+    // Control: show on `{}` regardless of the group → two items.
+    const team = multi()
+    team.autoAnswer = null
+    const h = harness({ team })
+    h.inbox.incoming(offer('h_p3', { clientId: 'c_3' }), A.server)
+    await h.inbox.idle()
+    h.inbox.incoming(offer('h_s3', { clientId: 'c_3' }), B)
+    await h.inbox.idle()
+    const pendingB = team.pending.findIndex((p) => p.id === 'h_s3')
+    team.pending.splice(pendingB, 1)[0].resolve({ ok: false, e: { code: 'HANDOFF_UNKNOWN', message: '' } })
+    await h.inbox.idle()
+    assert.equal(h.arrivals.length, 1)
+    team.answer({ ok: true, r: {} })
+    await h.inbox.idle()
+    assert.equal(h.arrivals.length, 1)
+    assert.equal(h.inbox.entries().find((e) => e.id === 'h_p3')?.state, 'duplicate')
+    assert.equal(h.inbox.reportable('h_p3'), null)
+  })
+
+  it('an offer without clientId is never a duplicate', async () => {
+    const h = harness({ team: multi() })
+    h.inbox.incoming(offer('h_p4'), A.server)
+    h.inbox.incoming(offer('h_s4'), B)
+    await h.inbox.idle()
+    assert.equal(h.arrivals.length, 2)
+  })
+
+  it('after a reconnect only the server that came back is acknowledged', async () => {
+    // Control: resend every unanswered acknowledgement on the preferred server → the primary's goes to B too.
+    const team = multi()
+    team.serversUp = new Set()
+    const h = harness({ team })
+    h.inbox.incoming(offer('h_p5', { clientId: 'c_5' }), A.server)
+    h.inbox.incoming(offer('h_s5', { clientId: 'c_6' }), B)
+    await h.inbox.idle()
+    assert.equal(team.acks.length, 0)
+    team.serversUp = new Set([B])
+    h.inbox.connected(B)
+    await h.inbox.idle()
+    assert.deepEqual(team.acks.map((a) => a.id), ['h_s5'])
+    assert.deepEqual(team.ackServers, [B])
+  })
+
+  it('an entry stored by the previous version is acknowledged on the primary', async () => {
+    const team = multi()
+    team.serversUp = new Set()
+    const h = harness({ team })
+    h.inbox.incoming(offer('h_old'))
+    await h.inbox.idle()
+    assert.equal(h.inbox.entries()[0].via, undefined)
+    team.serversUp = new Set([A.server, B])
+    h.inbox.connected(A.server)
+    await h.inbox.idle()
+    assert.deepEqual(team.ackServers, [A.server])
+  })
+
+  it('a discard shows one entry per group', async () => {
+    const team = multi()
+    team.autoAnswer = null
+    const h = harness({ team })
+    h.inbox.incoming(offer('h_p6', { clientId: 'c_7' }), A.server)
+    h.inbox.incoming(offer('h_s6', { clientId: 'c_7' }), B)
+    await h.inbox.idle()
+    team.stamp = null
+    h.inbox.credentialDiscarded()
+    await h.inbox.idle()
+    assert.equal(h.arrivals.length, 1)
+    assert.equal(h.inbox.entries().filter((e) => e.state === 'duplicate').length, 1)
+  })
+
+  it('after a restart with the offering secondary down, its shown item is still reportable', async () => {
+    // Control: read the current operations (the secondary's are unknown while it is down) → not reportable.
+    const team = multi()
+    const h = harness({ team })
+    h.inbox.incoming(offer('h_s7', { clientId: 'c_8' }), B)
+    await h.inbox.idle()
+    team.serversUp = new Set([A.server])
+    team.ops = ['handoff.send', 'handoff.received']
+    const again = h.make()
+    await again.idle()
+    assert.equal(again.reportable('h_s7')?.via, B)
+  })
+
+  it('a single server writes no via', async () => {
+    const h = harness()
+    h.inbox.incoming(offer('h_x1', { clientId: 'c_9' }))
+    await h.inbox.idle()
+    assert.doesNotMatch(fs.readFileSync(h.file, 'utf8'), /"via"/)
+  })
+})
+
+describe('a secondary unlisted for 30 days (team-server-failover, design D14)', () => {
+  it('its unacknowledged handoff is shown, marked as possibly delivered elsewhere', async () => {
+    const B = 'wss://team-b2.example:8443'
+    const team = new FakeTeam()
+    team.serversUp = new Set([A.server])
+    const h = harness({ team })
+    h.inbox.incoming(offer('h_u1', { clientId: 'c_u1' }), B)
+    await h.inbox.idle()
+    assert.equal(h.arrivals.length, 0, 'paused while unlisted')
+    await h.inbox.settleServer(B)
+    await h.inbox.tick()
+    assert.equal(h.arrivals.length, 1)
+    assert.equal(h.inbox.entries()[0].state, 'shown')
+  })
+})

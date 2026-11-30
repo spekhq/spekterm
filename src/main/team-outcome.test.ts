@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { backoffDelay, closeClassOf, olderSide, outcomeOf, preAuthErrorOf } from './team-outcome'
+import { backoffDelay, closeClassOf, olderSide, type Outcome, outcomeOf, preAuthErrorOf, secondaryOutcome } from './team-outcome'
 
 /** Protocol v1's error codes and close codes (spekterm-server `docs/protocol.md` §3). */
 const PROTOCOL_ERRORS = [
   'BAD_FRAME', 'BAD_PARAMS', 'UNKNOWN_OPERATION', 'UNSUPPORTED_VERSION', 'NOT_AUTHENTICATED', 'ALREADY_AUTHENTICATED',
   'AUTH_FAILED', 'INVITE_UNKNOWN', 'INVITE_EXPIRED', 'INVITE_USED', 'HANDLE_TAKEN', 'RECIPIENT_UNKNOWN',
   'RECIPIENT_IS_SELF', 'HANDOFF_ID_REUSED', 'RATE_LIMITED', 'HANDOFF_UNKNOWN', 'HANDOFF_EXPIRED',
-  'HANDOFF_DELIVERED_ELSEWHERE', 'HANDOFF_NOT_DELIVERED', 'HANDOFF_FINISHED', 'TOO_MANY_REPORTS', 'INTERNAL',
+  'HANDOFF_DELIVERED_ELSEWHERE', 'HANDOFF_NOT_DELIVERED', 'HANDOFF_FINISHED', 'TOO_MANY_REPORTS', 'DEVICE_NOT_SYNCED',
+  'INTERNAL',
 ]
 const PROTOCOL_CLOSES = [1001, 1003, 1009, 1011, 4001, 4003, 4004, 4006]
 
@@ -33,8 +34,9 @@ test('the reconnect table, row by row', () => {
     [closed(4003, 'INTERNAL'), { kind: 'retry', reason: 'SERVER_ERROR' }],
     [closed(4003), { kind: 'retry', reason: 'SERVER_ERROR' }],
     [closed(1011), { kind: 'retry', reason: 'SERVER_ERROR' }],
-    [closed(4004), { kind: 'discard' }],
-    [closed(4003, 'AUTH_FAILED'), { kind: 'discard' }],
+    [closed(4004), { kind: 'discard', by: 'revoked-close' }],
+    [closed(4003, 'AUTH_FAILED'), { kind: 'discard', by: 'auth-failed' }],
+    [closed(4003, 'DEVICE_NOT_SYNCED'), { kind: 'retry', reason: 'NOT_SYNCED' }],
     [closed(4006), { kind: 'stop', reason: 'REPLACED' }],
     [closed(4003, 'UNSUPPORTED_VERSION'), { kind: 'stop', reason: 'UNSUPPORTED_VERSION' }],
     [closed(1003), { kind: 'stop', reason: 'FAULT' }],
@@ -51,7 +53,7 @@ test('the reconnect table, row by row', () => {
 })
 
 test('a recorded pre-auth error decides even when the connection then drops', () => {
-  assert.deepEqual(outcomeOf({ kind: 'closed', code: 1006, preAuthError: 'AUTH_FAILED' }), { kind: 'discard' })
+  assert.deepEqual(outcomeOf({ kind: 'closed', code: 1006, preAuthError: 'AUTH_FAILED' }), { kind: 'discard', by: 'auth-failed' })
   assert.deepEqual(outcomeOf({ kind: 'terminated', preAuthError: 'UNSUPPORTED_VERSION' }), { kind: 'stop', reason: 'UNSUPPORTED_VERSION' })
 })
 
@@ -69,4 +71,20 @@ test('which side is older', () => {
   assert.equal(olderSide([0], [1]), 'server')
   assert.equal(olderSide([], [1]), null)
   assert.equal(olderSide(undefined, [1]), null)
+})
+
+test("a secondary's outcome: only a 4004 discards, its own refusals set it aside (team-servers, design D4)", () => {
+  // Control: the primary's table applied to a secondary would make `auth-failed` a discard — the row below turns red.
+  const rows: [Outcome, ReturnType<typeof secondaryOutcome>][] = [
+    [{ kind: 'none' }, { kind: 'none' }],
+    [{ kind: 'retry', reason: 'NOT_SYNCED' }, { kind: 'retry', reason: 'NOT_SYNCED' }],
+    [{ kind: 'retry', reason: 'TLS' }, { kind: 'retry', reason: 'TLS' }],
+    [{ kind: 'discard', by: 'revoked-close' }, { kind: 'discard', by: 'revoked-close' }],
+    [{ kind: 'discard', by: 'auth-failed' }, { kind: 'set-aside', reason: 'REFUSED' }],
+    [{ kind: 'stop', reason: 'REPLACED' }, { kind: 'stop', reason: 'REPLACED' }],
+    [{ kind: 'stop', reason: 'UNSUPPORTED_VERSION' }, { kind: 'set-aside', reason: 'UNSUPPORTED_VERSION' }],
+    [{ kind: 'stop', reason: 'PIN_MISMATCH' }, { kind: 'set-aside', reason: 'PIN_MISMATCH' }],
+    [{ kind: 'stop', reason: 'FAULT' }, { kind: 'set-aside', reason: 'FAULT' }],
+  ]
+  for (const [outcome, expected] of rows) assert.deepEqual(secondaryOutcome(outcome), expected, JSON.stringify(outcome))
 })

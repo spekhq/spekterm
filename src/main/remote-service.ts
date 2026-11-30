@@ -134,12 +134,13 @@ export class RemoteService {
   /** A running `openspec.changed` timer per folder. */
   readonly #openspecTimers = new Map<string, NodeJS.Timeout>()
   /**
-   * The `relay` value each connection was last told (`phone-relay`, design D4), as JSON; `null` = none. Set from the
-   * `hello` answer when the session opens (a pairing connection: none), updated with each `relay.changed`.
+   * The `relays` value each connection was last told (`phone-relay`, design D4; `team-server-failover` D12), as JSON;
+   * `[]` = none. Set from the `hello` answer when the session opens (a pairing connection: none), updated with each
+   * `relay.changed`. `relay` is always its first element, so the list alone decides whether to tell.
    */
   readonly #relayBaselines = new Map<number, string>()
-  /** Where a device's `relay` value comes from (`RelayService.relayFor`); none until the relay is wired. */
-  #relayProvider: ((deviceId: string) => unknown | null) | null = null
+  /** Where a device's grants come from (`RelayService.relaysFor`), in server order; none until the relay is wired. */
+  #relayProvider: ((deviceId: string) => unknown[]) | null = null
   /** Told when the paired devices or remote access's switch changed (the relay's inputs). */
   readonly #relayInputListeners = new Set<() => void>()
 
@@ -156,15 +157,16 @@ export class RemoteService {
       addresses: () => this.currentAddresses(),
       operations: () => operationNames().filter((name) => !(AUTH_OPERATIONS as readonly string[]).includes(name)),
       authExtras: (deviceId) => {
-        const relay = this.#relayProvider?.(deviceId) ?? null
-        return relay ? { relay } : {}
+        // `relays` always (a desktop that knows it sends it), and `relay` — its first element — for older phones.
+        const relays = this.#relayProvider?.(deviceId) ?? []
+        return { relays, ...(relays.length > 0 ? { relay: relays[0] } : {}) }
       },
       ...deps.serverTimings,
       openSession: (connection) => {
         const handle = openRemoteSession(deps.host, connection)
         this.#sessions.set(connection.id, { connection, handle })
         // Absent and `null` are the same "none" (design D4).
-        this.#relayBaselines.set(connection.id, connection.method === 'hello' ? JSON.stringify(connection.extras.relay ?? null) : 'null')
+        this.#relayBaselines.set(connection.id, connection.method === 'hello' ? JSON.stringify(connection.extras.relays ?? []) : '[]')
         this.#syncReconcile()
         // A pairing is a new device: the relay may want a grant for it.
         if (connection.method === 'pair') this.#relayInputsChanged()
@@ -261,8 +263,8 @@ export class RemoteService {
 
   // ---- The relay (`phone-relay`) ----
 
-  /** Where each device's `relay` value comes from. */
-  setRelayProvider(provider: (deviceId: string) => unknown | null): void {
+  /** Where each device's grants come from, in server order. */
+  setRelayProvider(provider: (deviceId: string) => unknown[]): void {
     this.#relayProvider = provider
   }
 
@@ -312,11 +314,11 @@ export class RemoteService {
   relayChanged(deviceId?: string): void {
     for (const { connection } of this.#sessions.values()) {
       if (deviceId !== undefined && connection.deviceId !== deviceId) continue
-      const relay = this.#relayProvider?.(connection.deviceId) ?? null
-      const text = JSON.stringify(relay)
+      const relays = this.#relayProvider?.(connection.deviceId) ?? []
+      const text = JSON.stringify(relays)
       if (this.#relayBaselines.get(connection.id) === text) continue
       this.#relayBaselines.set(connection.id, text)
-      connection.send(eventFrame('relay.changed', { relay }))
+      connection.send(eventFrame('relay.changed', { relay: relays[0] ?? null, relays }))
     }
   }
 

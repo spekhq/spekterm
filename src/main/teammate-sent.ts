@@ -46,6 +46,8 @@ const NOTIFIED: ReadonlySet<SentStatus> = new Set(['done', 'declined', 'expired'
 
 export interface SentRecord {
   membership: MembershipStamp
+  /** The secondary whose record this is (`team-servers`); absent for the primary. A `seq` means nothing elsewhere. */
+  via?: string
   id: string
   clientId: string
   seq: number
@@ -69,6 +71,8 @@ export interface SentRecord {
 
 interface Cursor {
   membership: MembershipStamp
+  /** The secondary this cursor follows; absent for the primary (design D9: one cursor and reset state per server). */
+  via?: string
   lastSeq: number
   resetInProgress?: true
 }
@@ -109,8 +113,9 @@ export interface SentTeamPort {
   /** This device's id (`team.json`'s `membership.device.id`). */
   deviceId(): string | null
   operations(): string[]
-  connected(): boolean
-  request(m: string, p: Record<string, unknown>): Promise<Answer>
+  /** Whether that server's connection is authenticated and offers `m` (`team-servers`). */
+  available(server: string, m: string): boolean
+  requestOn(server: string, m: string, p: Record<string, unknown>): Promise<Answer>
 }
 
 export interface TeammateSentDeps {
@@ -131,6 +136,8 @@ export interface TeammateSentDeps {
 /** What `TeammateOutbox` knows when the server answers a send. */
 export interface SendRecord {
   membership: MembershipStamp
+  /** The secondary that answered (`team-servers`); absent for the primary. */
+  via?: string
   clientId: string
   handoffId: string
   /** The answer's `handoff.seq` (0 for a server that does not send it). */
@@ -151,12 +158,48 @@ function str(value: unknown): value is string {
   return typeof value === 'string'
 }
 
+function viaOf(value: { via?: string }): string {
+  return value.via ?? ''
+}
+
+/** How far a handoff got, for merging its copies on several servers (design D9): a pending copy may still arrive. */
+const RANK: Record<SentStatus, number> = { expired: 0, pending: 1, delivered: 2, taken: 3, done: 4, declined: 4 }
+
+/** The copy whose status the merged row shows: the most advanced, the later change winning a tie. */
+function representative(copies: SentRecord[]): SentRecord {
+  return copies.reduce((best, r) => {
+    const a = RANK[r.status]
+    const b = RANK[best.status]
+    if (a !== b) return a > b ? r : best
+    return (r.changedAt ?? r.sentAt) > (best.changedAt ?? best.sentAt) ? r : best
+  })
+}
+
+/** The copy whose id names the merged row: the one sent first, then the primary's (stable as copies advance). */
+function firstSent(copies: SentRecord[]): SentRecord {
+  return copies.reduce((first, r) =>
+    r.sentAt < first.sentAt || (r.sentAt === first.sentAt && r.via === undefined && first.via !== undefined) ? r : first,
+  )
+}
+
+/** The records of one membership grouped by `clientId` (design D9), in first-seen order. */
+function groups(records: SentRecord[], current: MembershipStamp | null): SentRecord[][] {
+  const out = new Map<string, SentRecord[]>()
+  for (const record of records) {
+    if (!sameStamp(record.membership, current)) continue
+    const list = out.get(record.clientId) ?? []
+    list.push(record)
+    out.set(record.clientId, list)
+  }
+  return [...out.values()]
+}
+
 function num(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
 }
 
 /** A StatusRecord from the server, field by field. `null`: unreadable (skipped). */
-export function readStatusRecord(data: unknown, membership: MembershipStamp): SentRecord | null {
+export function readStatusRecord(data: unknown, membership: MembershipStamp, via?: string): SentRecord | null {
   if (typeof data !== 'object' || data === null) return null
   const d = data as Record<string, unknown>
   const to = d.to as Record<string, unknown> | undefined
@@ -168,6 +211,7 @@ export function readStatusRecord(data: unknown, membership: MembershipStamp): Se
   const text = payload && payload.enc === 'none' && str(payload.text) && payload.text !== '' ? payload.text : undefined
   return {
     membership,
+    ...(via ? { via } : {}),
     id: d.id,
     clientId: d.clientId,
     seq: d.seq,
@@ -188,10 +232,11 @@ export class TeammateSent {
   #records: SentRecord[] = []
   #cursors: Cursor[] = []
   #loadIssue: 'damaged' | null = null
-  #syncing = false
-  #again = false
+  /** Per server key (`""` is the primary): one sync run at a time, a call during a run reruns. */
+  #syncing = new Set<string>()
+  #again = new Set<string>()
   #retries = 0
-  #retryPending = false
+  #retryPending = new Set<string>()
 
   constructor(deps: TeammateSentDeps) {
     this.#deps = deps
@@ -208,9 +253,20 @@ export class TeammateSent {
     this.#prune()
   }
 
-  /** The connection entered `connected` (after every `hello` and `join`): sync from the stored cursor (rule 1). */
-  connected(): void {
-    void this.sync()
+  /**
+   * A server's connection authenticated (after every `hello` and `join`): sync that server from its own cursor
+   * (rule 1, per server). Absent: the primary.
+   */
+  connected(server?: string): void {
+    void this.sync(server)
+  }
+
+  #key(server: string | undefined): string {
+    return server === undefined || server === this.#deps.team.membership()?.server ? '' : server
+  }
+
+  #address(via: string): string | null {
+    return via === '' ? (this.#deps.team.membership()?.server ?? null) : via
   }
 
   loadIssue(): 'damaged' | null {
@@ -224,21 +280,25 @@ export class TeammateSent {
 
   // ---- Views ----
 
+  /** One row per handoff: the copies of one `clientId` on several servers merged (design D9). */
   list(): SentView[] {
     const current = this.#deps.team.membership()
-    return this.#records
-      .filter((record) => sameStamp(record.membership, current))
-      .map((record) => ({
-        id: record.id,
-        to: { handle: record.to.handle, displayName: record.to.displayName, removed: record.to.removed },
-        status: record.status,
-        sentAt: record.sentAt,
-        changedAt: record.changedAt ?? record.sentAt,
-        ...(record.title !== undefined ? { title: record.title } : {}),
-        ...(record.text !== undefined ? { text: record.text } : {}),
-        ...(record.reports !== undefined ? { reports: record.reports } : {}),
-        ...(record.unknownToServer ? { unknownToServer: true as const } : {}),
-      }))
+    return groups(this.#records, current)
+      .map((copies) => {
+        const record = representative(copies)
+        const title = copies.find((c) => c.title !== undefined)?.title
+        return {
+          id: firstSent(copies).id,
+          to: { handle: record.to.handle, displayName: record.to.displayName, removed: record.to.removed },
+          status: record.status,
+          sentAt: firstSent(copies).sentAt,
+          changedAt: record.changedAt ?? record.sentAt,
+          ...(title !== undefined ? { title } : {}),
+          ...(record.text !== undefined ? { text: record.text } : {}),
+          ...(record.reports !== undefined ? { reports: record.reports } : {}),
+          ...(record.unknownToServer ? { unknownToServer: true as const } : {}),
+        }
+      })
       .sort((a, b) => b.changedAt - a.changedAt)
   }
 
@@ -246,25 +306,28 @@ export class TeammateSent {
   bySession(): Map<string, TeammateHandoffView[]> {
     const current = this.#deps.team.membership()
     const out = new Map<string, TeammateHandoffView[]>()
-    for (const record of this.#records) {
-      if (!record.sourceSessionId || record.title === undefined || !sameStamp(record.membership, current)) continue
-      const views = out.get(record.sourceSessionId) ?? []
+    for (const copies of groups(this.#records, current)) {
+      const local = copies.find((c) => c.sourceSessionId !== undefined && c.title !== undefined)
+      if (!local?.sourceSessionId || local.title === undefined) continue
+      const record = representative(copies)
+      const views = out.get(local.sourceSessionId) ?? []
       views.push({
         to: record.to.handle,
-        title: record.title,
+        title: local.title,
         status: record.status,
         changedAt: new Date(record.changedAt ?? record.sentAt).toISOString(),
         ...(record.to.removed ? { recipientLeft: true as const } : {}),
       })
-      out.set(record.sourceSessionId, views)
+      out.set(local.sourceSessionId, views)
     }
     return out
   }
 
-  /** Tests and diagnostics. */
-  cursor(): { lastSeq: number; resetInProgress: boolean } | null {
+  /** Tests and diagnostics: a server's cursor (absent: the primary's). */
+  cursor(server?: string): { lastSeq: number; resetInProgress: boolean } | null {
     const current = this.#deps.team.membership()
-    const cursor = current ? this.#cursors.find((c) => sameStamp(c.membership, current)) : undefined
+    const via = this.#key(server)
+    const cursor = current ? this.#cursors.find((c) => sameStamp(c.membership, current) && viaOf(c) === via) : undefined
     return cursor ? { lastSeq: cursor.lastSeq, resetInProgress: cursor.resetInProgress === true } : null
   }
 
@@ -277,7 +340,8 @@ export class TeammateSent {
   recordSend(send: SendRecord): void {
     const status: SentStatus = STATUSES.has(send.status) ? (send.status as SentStatus) : 'pending'
     const deviceId = this.#deps.team.deviceId() ?? ''
-    const existing = this.#find(send.membership, send.handoffId, send.clientId)
+    const via = send.via ?? ''
+    const existing = this.#find(send.membership, via, send.handoffId, send.clientId)
     if (existing && existing.seq >= send.seq && existing.seq > 0) {
       // A status record came first: it is newer or the same. Only the local fields are added.
       this.#write(
@@ -288,6 +352,7 @@ export class TeammateSent {
     }
     const record: SentRecord = {
       membership: send.membership,
+      ...(via !== '' ? { via } : {}),
       id: send.handoffId,
       clientId: send.clientId,
       seq: send.seq,
@@ -300,127 +365,132 @@ export class TeammateSent {
       title: send.title,
       sourceSessionId: send.sourceSessionId,
     }
-    const notice = this.#noticeFor(record, existing, { reset: false, pendingSend: true })
-    this.#write(existing ? this.#records.map((r) => (r === existing ? record : r)) : [...this.#records, record], this.#cursors)
+    const after = existing ? this.#records.map((r) => (r === existing ? record : r)) : [...this.#records, record]
+    const notice = this.#noticeFor(record, this.#records, after, { reset: false, pendingSend: true })
+    this.#write(after, this.#cursors)
     if (notice) this.#deps.notify(notice)
   }
 
   // ---- Events ----
 
-  /** A `handoff.status` event (only after a `more: false` answer). */
-  status(data: unknown): void {
+  /** A `handoff.status` event (only after a `more: false` answer), from the server that sent it (absent: primary). */
+  status(data: unknown, server?: string): void {
     const current = this.#deps.team.membership()
     if (!current) return
-    const record = readStatusRecord(data, current)
+    const via = this.#key(server)
+    const record = readStatusRecord(data, current, via || undefined)
     if (!record) return
     const notices: SentNotice[] = []
-    const records = this.#applyAll([record], current, false, notices)
-    const cursor = this.#cursorOf(current)
-    const cursors = this.#withCursor(current, { ...cursor, lastSeq: Math.max(cursor.lastSeq, record.seq) })
+    const records = this.#applyAll([record], current, via, false, notices)
+    const cursor = this.#cursorOf(current, via)
+    const cursors = this.#withCursor(current, via, { ...cursor, lastSeq: Math.max(cursor.lastSeq, record.seq) })
     this.#write(records, cursors)
     for (const notice of notices) this.#deps.notify(notice)
   }
 
   // ---- Sync (design D2) ----
 
-  /** Pages `handoff.sync` from the stored cursor until `more: false`. One run at a time; a call during a run reruns. */
-  async sync(): Promise<void> {
-    if (this.#syncing) {
-      this.#again = true
+  /**
+   * Pages `handoff.sync` from a server's stored cursor until `more: false` (absent: the primary). One run per server
+   * at a time; a call during a run reruns.
+   */
+  async sync(server?: string): Promise<void> {
+    const via = this.#key(server)
+    if (this.#syncing.has(via)) {
+      this.#again.add(via)
       return
     }
-    this.#syncing = true
+    this.#syncing.add(via)
     try {
       do {
-        this.#again = false
-        await this.#syncOnce()
-      } while (this.#again)
+        this.#again.delete(via)
+        await this.#syncOnce(via)
+      } while (this.#again.has(via))
     } finally {
-      this.#syncing = false
+      this.#syncing.delete(via)
     }
   }
 
-  async #syncOnce(): Promise<void> {
+  async #syncOnce(via: string): Promise<void> {
     const stamp = this.#deps.team.membership()
-    if (!stamp || !this.#deps.team.connected() || !this.supported()) return
-    let resetting = this.#cursorOf(stamp).resetInProgress === true
-    let after = resetting ? 0 : this.#cursorOf(stamp).lastSeq
+    const address = this.#address(via)
+    if (!stamp || !address || !this.#deps.team.available(address, 'handoff.sync')) return
+    let resetting = this.#cursorOf(stamp, via).resetInProgress === true
+    let after = resetting ? 0 : this.#cursorOf(stamp, via).lastSeq
     const seen = new Set<string>()
     for (;;) {
       let answer: Answer
       try {
-        answer = await this.#deps.team.request('handoff.sync', { after })
+        answer = await this.#deps.team.requestOn(address, 'handoff.sync', { after })
       } catch {
         // The connection ended (a timeout ends it too): the next `connected` syncs again.
         return
       }
       if (!sameStamp(stamp, this.#deps.team.membership())) return
       if (!answer.ok) {
-        if (answer.e.code === 'INTERNAL') this.#scheduleRetry()
+        if (answer.e.code === 'INTERNAL') this.#scheduleRetry(via)
         return
       }
       this.#retries = 0
       const r = (answer.r ?? {}) as Record<string, unknown>
       const page = (Array.isArray(r.records) ? r.records : [])
-        .map((entry) => readStatusRecord(entry, stamp))
+        .map((entry) => readStatusRecord(entry, stamp, via || undefined))
         .filter((entry): entry is SentRecord => entry !== null)
       if (r.reset === true) resetting = true
       const more = r.more === true
       const notices: SentNotice[] = []
-      let records = this.#applyAll(page, stamp, resetting, notices)
+      let records = this.#applyAll(page, stamp, via, resetting, notices)
       for (const record of page) seen.add(record.id)
-      const cursor = this.#cursorOf(stamp)
+      const cursor = this.#cursorOf(stamp, via)
       const last = page.length > 0 ? page[page.length - 1].seq : after
+      const at = via !== '' ? { via } : {}
       let next: Cursor
       if (resetting) {
-        next = { membership: stamp, lastSeq: last, resetInProgress: true }
+        next = { membership: stamp, ...at, lastSeq: last, resetInProgress: true }
         if (!more) {
-          // The reset is finished: what the server no longer has is marked, and the flag is cleared.
+          // The reset is finished: what this server no longer has is marked, and the flag is cleared.
           records = records.map((record) =>
-            sameStamp(record.membership, stamp) && !seen.has(record.id) && record.seq > 0
+            sameStamp(record.membership, stamp) && viaOf(record) === via && !seen.has(record.id) && record.seq > 0
               ? { ...record, unknownToServer: true as const }
               : record,
           )
-          next = { membership: stamp, lastSeq: last }
+          next = { membership: stamp, ...at, lastSeq: last }
         }
       } else {
-        next = { membership: stamp, lastSeq: Math.max(cursor.lastSeq, last) }
+        next = { membership: stamp, ...at, lastSeq: Math.max(cursor.lastSeq, last) }
       }
-      this.#write(records, this.#withCursor(stamp, next))
+      this.#write(records, this.#withCursor(stamp, via, next))
       for (const notice of notices) this.#deps.notify(notice)
       if (!more) return
       after = last
     }
   }
 
-  #scheduleRetry(): void {
-    if (this.#retryPending) return
+  #scheduleRetry(via: string): void {
+    if (this.#retryPending.has(via)) return
     this.#retries++
     const delay = Math.min(BACKOFF_BASE_MS * 2 ** (this.#retries - 1), BACKOFF_CAP_MS)
-    this.#retryPending = true
+    this.#retryPending.add(via)
     const timer = this.#deps.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms).unref())
     timer(() => {
-      this.#retryPending = false
-      void this.sync()
+      this.#retryPending.delete(via)
+      void this.sync(this.#address(via) ?? undefined)
     }, delay)
   }
 
   // ---- Applying records ----
 
-  #find(membership: MembershipStamp, id: string, clientId: string): SentRecord | undefined {
-    return (
-      this.#records.find((r) => sameStamp(r.membership, membership) && r.id === id) ??
-      this.#records.find((r) => sameStamp(r.membership, membership) && r.clientId === clientId)
-    )
+  #find(membership: MembershipStamp, via: string, id: string, clientId: string): SentRecord | undefined {
+    const mine = (r: SentRecord): boolean => sameStamp(r.membership, membership) && viaOf(r) === via
+    return this.#records.find((r) => mine(r) && r.id === id) ?? this.#records.find((r) => mine(r) && r.clientId === clientId)
   }
 
-  /** Applies records to a copy of the list; pushes the notices they raise. */
-  #applyAll(incoming: SentRecord[], stamp: MembershipStamp, reset: boolean, notices: SentNotice[]): SentRecord[] {
+  /** Applies one server's records to a copy of the list; pushes the notices they raise. */
+  #applyAll(incoming: SentRecord[], stamp: MembershipStamp, via: string, reset: boolean, notices: SentNotice[]): SentRecord[] {
     let records = this.#records
+    const mine = (r: SentRecord): boolean => sameStamp(r.membership, stamp) && viaOf(r) === via
     for (const record of incoming) {
-      const existing =
-        records.find((r) => sameStamp(r.membership, stamp) && r.id === record.id) ??
-        records.find((r) => sameStamp(r.membership, stamp) && r.clientId === record.clientId)
+      const existing = records.find((r) => mine(r) && r.id === record.id) ?? records.find((r) => mine(r) && r.clientId === record.clientId)
       // Outside a reset a record replaces only a lower `seq` (rule 2); during one, whatever its `seq` (rule 3).
       if (existing && !reset && record.seq <= existing.seq) continue
       const merged: SentRecord = {
@@ -428,38 +498,56 @@ export class TeammateSent {
         ...(existing?.title !== undefined ? { title: existing.title } : {}),
         ...(existing?.sourceSessionId !== undefined ? { sourceSessionId: existing.sourceSessionId } : {}),
       }
-      const notice = this.#noticeFor(merged, existing, { reset, pendingSend: this.#deps.pendingSend(record.clientId) })
+      const after = existing ? records.map((r) => (r === existing ? merged : r)) : [...records, merged]
+      const notice = this.#noticeFor(merged, records, after, { reset, pendingSend: this.#deps.pendingSend(record.clientId) })
       if (notice) notices.push(notice)
-      records = existing ? records.map((r) => (r === existing ? merged : r)) : [...records, merged]
+      records = after
     }
     return records
   }
 
-  #noticeFor(record: SentRecord, existing: SentRecord | undefined, context: { reset: boolean; pendingSend: boolean }): SentNotice | null {
+  /**
+   * Whether a record raises a notification. **The handoff is the merged row of its `clientId`** (design D9): its status
+   * and report count before and after the record are those of the most advanced copy, so a copy on another server that
+   * advances less notifies nothing, and a newer report on the row notifies again. Against one server, the row is the
+   * record and this is the rule as it always was.
+   */
+  #noticeFor(record: SentRecord, before: SentRecord[], after: SentRecord[], context: { reset: boolean; pendingSend: boolean }): SentNotice | null {
     if (context.reset) return null
-    if (!NOTIFIED.has(record.status)) return null
     const deviceId = this.#deps.team.deviceId()
     if (!deviceId || record.sentFrom !== deviceId) return null
-    if (existing) {
-      if (existing.status === record.status && (existing.reports ?? 0) === (record.reports ?? 0)) return null
+    const group = (records: SentRecord[]): SentRecord[] =>
+      records.filter((r) => sameStamp(r.membership, record.membership) && r.clientId === record.clientId)
+    const now = group(after)
+    if (now.length === 0) return null
+    const row = representative(now)
+    if (!NOTIFIED.has(row.status)) return null
+    const earlier = group(before)
+    if (earlier.length > 0) {
+      const was = representative(earlier)
+      if (was.status === row.status && (was.reports ?? 0) >= (row.reports ?? 0)) return null
     } else if (!context.pendingSend) {
       return null
     }
+    const title = now.find((c) => c.title !== undefined)?.title
     return {
-      id: record.id,
-      status: record.status as SentNotice['status'],
-      ...(record.title !== undefined ? { title: record.title } : {}),
-      recipientName: record.to.displayName,
-      ...(record.text !== undefined ? { text: record.text } : {}),
+      id: firstSent(now).id,
+      status: row.status as SentNotice['status'],
+      ...(title !== undefined ? { title } : {}),
+      recipientName: row.to.displayName,
+      ...(row.text !== undefined ? { text: row.text } : {}),
     }
   }
 
-  #cursorOf(stamp: MembershipStamp): Cursor {
-    return this.#cursors.find((c) => sameStamp(c.membership, stamp)) ?? { membership: stamp, lastSeq: 0 }
+  #cursorOf(stamp: MembershipStamp, via: string): Cursor {
+    return (
+      this.#cursors.find((c) => sameStamp(c.membership, stamp) && viaOf(c) === via) ??
+      { membership: stamp, ...(via !== '' ? { via } : {}), lastSeq: 0 }
+    )
   }
 
-  #withCursor(stamp: MembershipStamp, next: Cursor): Cursor[] {
-    return [...this.#cursors.filter((c) => !sameStamp(c.membership, stamp)), next]
+  #withCursor(stamp: MembershipStamp, via: string, next: Cursor): Cursor[] {
+    return [...this.#cursors.filter((c) => !(sameStamp(c.membership, stamp) && viaOf(c) === via)), next]
   }
 
   #prune(): void {
@@ -526,7 +614,12 @@ export function parseSent(text: string): { records: SentRecord[]; cursors: Curso
     const e = entry as Record<string, unknown>
     const membership = readStamp(e.membership)
     if (!membership || !num(e.lastSeq)) continue
-    cursors.push({ membership, lastSeq: e.lastSeq, ...(e.resetInProgress === true ? { resetInProgress: true as const } : {}) })
+    cursors.push({
+      membership,
+      ...(str(e.via) && e.via !== '' ? { via: e.via } : {}),
+      lastSeq: e.lastSeq,
+      ...(e.resetInProgress === true ? { resetInProgress: true as const } : {}),
+    })
   }
   const records: SentRecord[] = []
   for (const entry of file.records) {
@@ -537,6 +630,7 @@ export function parseSent(text: string): { records: SentRecord[]; cursors: Curso
     const base = readStatusRecord(
       { ...e, ...(str(e.text) ? { payload: { enc: 'none', text: e.text } } : {}) },
       membership,
+      str(e.via) && e.via !== '' ? e.via : undefined,
     )
     if (!base) continue
     records.push({

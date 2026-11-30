@@ -11,7 +11,7 @@ import type { ConnectionEnd } from './team-connection'
  *   server sends at once decides (spekterm-server 0.2.1).
  */
 
-export type RetryReason = 'NETWORK' | 'TLS' | 'TIMEOUT' | 'SERVER_CLOSED' | 'SERVER_ERROR'
+export type RetryReason = 'NETWORK' | 'TLS' | 'TIMEOUT' | 'SERVER_CLOSED' | 'SERVER_ERROR' | 'NOT_SYNCED'
 export type StopReason =
   | 'REPLACED'
   | 'UNSUPPORTED_VERSION'
@@ -23,7 +23,11 @@ export type StopReason =
 export type Outcome =
   | { kind: 'retry'; reason: RetryReason }
   | { kind: 'stop'; reason: Exclude<StopReason, 'REVOKED' | 'CREDENTIAL_UNAVAILABLE'> }
-  | { kind: 'discard' }
+  /**
+   * Discard the credential. `by` says which evidence: `auth-failed` (before authentication) or `revoked-close` (4004
+   * on a connection that had authenticated). On a team's secondary only the second discards (`team-servers`).
+   */
+  | { kind: 'discard'; by: 'auth-failed' | 'revoked-close' }
   /** Spekterm ended it on purpose (Reconnect, resume, off, a superseded attempt): nothing to decide. */
   | { kind: 'none' }
 
@@ -50,6 +54,7 @@ export type PreAuthError =
   | 'HANDOFF_NOT_DELIVERED'
   | 'HANDOFF_FINISHED'
   | 'TOO_MANY_REPORTS'
+  | 'DEVICE_NOT_SYNCED'
   | 'INTERNAL'
   | 'other'
 
@@ -57,7 +62,8 @@ const KNOWN_ERRORS: readonly string[] = [
   'BAD_FRAME', 'BAD_PARAMS', 'UNKNOWN_OPERATION', 'UNSUPPORTED_VERSION', 'NOT_AUTHENTICATED', 'ALREADY_AUTHENTICATED',
   'AUTH_FAILED', 'INVITE_UNKNOWN', 'INVITE_EXPIRED', 'INVITE_USED', 'HANDLE_TAKEN', 'RECIPIENT_UNKNOWN',
   'RECIPIENT_IS_SELF', 'HANDOFF_ID_REUSED', 'RATE_LIMITED', 'HANDOFF_UNKNOWN', 'HANDOFF_EXPIRED',
-  'HANDOFF_DELIVERED_ELSEWHERE', 'HANDOFF_NOT_DELIVERED', 'HANDOFF_FINISHED', 'TOO_MANY_REPORTS', 'INTERNAL',
+  'HANDOFF_DELIVERED_ELSEWHERE', 'HANDOFF_NOT_DELIVERED', 'HANDOFF_FINISHED', 'TOO_MANY_REPORTS', 'DEVICE_NOT_SYNCED',
+  'INTERNAL',
 ] satisfies Exclude<PreAuthError, 'other'>[]
 
 export function preAuthErrorOf(code: string): PreAuthError {
@@ -68,7 +74,11 @@ export function preAuthErrorOf(code: string): PreAuthError {
 export function outcomeOfPreAuthError(code: PreAuthError): Outcome {
   switch (code) {
     case 'AUTH_FAILED':
-      return { kind: 'discard' }
+      return { kind: 'discard', by: 'auth-failed' }
+    // The server has not learned of this device yet (a secondary, or a primary restored from a backup): keep the
+    // credential and retry (spekterm-server protocol §14.2). Left as `other`, it would be a sticky FAULT stop.
+    case 'DEVICE_NOT_SYNCED':
+      return { kind: 'retry', reason: 'NOT_SYNCED' }
     case 'UNSUPPORTED_VERSION':
       return { kind: 'stop', reason: 'UNSUPPORTED_VERSION' }
     case 'INTERNAL':
@@ -112,7 +122,7 @@ export function closeClassOf(code: number): CloseClass {
 function outcomeOfClose(code: CloseClass): Outcome {
   switch (code) {
     case 4004:
-      return { kind: 'discard' }
+      return { kind: 'discard', by: 'revoked-close' }
     case 4006:
       return { kind: 'stop', reason: 'REPLACED' }
     case 1003:
@@ -150,6 +160,46 @@ export function outcomeOf(end: ConnectionEnd): Outcome {
     case 'terminated':
       return { kind: 'none' }
   }
+}
+
+/** Why a secondary was set aside (`team-servers`). */
+export type SetAsideReason = 'REFUSED' | 'TEAM_MISMATCH' | 'PIN_MISMATCH' | 'UNSUPPORTED_VERSION' | 'FAULT'
+
+/** What a secondary's end does: a team-wide outcome, or setting only that secondary aside. */
+export type SecondaryOutcome = Outcome | { kind: 'set-aside'; reason: SetAsideReason }
+
+/**
+ * A secondary's outcome (`team-servers`, design D4): the primary's table mapped once more, **no `default`**. Only a
+ * 4004 discards the credential; `AUTH_FAILED` and the stops that concern that server alone set it aside; 4006 still
+ * stops the team (another process holds this credential, whichever server says so).
+ */
+export function secondaryOutcome(outcome: Outcome): SecondaryOutcome {
+  switch (outcome.kind) {
+    case 'none':
+    case 'retry':
+      return outcome
+    case 'discard':
+      switch (outcome.by) {
+        case 'revoked-close':
+          return outcome
+        case 'auth-failed':
+          return { kind: 'set-aside', reason: 'REFUSED' }
+      }
+      break
+    case 'stop':
+      switch (outcome.reason) {
+        case 'REPLACED':
+          return outcome
+        case 'UNSUPPORTED_VERSION':
+        case 'PIN_MISMATCH':
+        case 'FAULT':
+          return { kind: 'set-aside', reason: outcome.reason }
+      }
+      break
+  }
+  // Unreachable while the switches above stay exhaustive; the compiler checks that `outcome` is `never` here.
+  const unreachable: never = outcome
+  return unreachable
 }
 
 /** Backoff: 1 s doubling, capped at five minutes, ±20% jitter (design D3). */

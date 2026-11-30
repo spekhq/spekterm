@@ -46,6 +46,17 @@ import type { SendRecord } from './teammate-sent'
  * Written before the request reaches the socket; cleared only by an answer proving the server did not store it.
  * While set, Discard is not offered, and a restart resends with the same `clientId` (the server recognises a
  * resend by sender and `clientId` before it checks the rate limit).
+ *
+ * ## More than one server (`team-server-failover`, design D7)
+ *
+ * A new send goes to the team's preferred server. `attemptedVia` lists every server a request for the item went to
+ * (the primary as `""`, and absent when only the primary — so a single-server team's file keeps its form), and
+ * `notStoredOn` those that answered that they did not store it **since their last request**. `attempted` is cleared
+ * only when every server in `attemptedVia` has answered so: after a resend through a second server, the first may
+ * hold the handoff. A lost answer is resent to the same server while it is up, and through the preferred server once
+ * that server has been unreachable for 60 s (its `downSince`, in memory — never the time on disk, or a restart would
+ * send through whichever secondary authenticated a moment before a healthy primary). A refusal while another server
+ * is unanswered keeps the item confirmed and resends only to the unanswered servers.
  */
 
 export const OUTGOING_FILE_VERSION = 1
@@ -58,6 +69,9 @@ export const MEMBERS_REFETCH_WAIT_MS = 3_000
 
 /** The wall-clock tick that sends what is due (no per-item timer: `setTimeout` overflows and sleeps). */
 export const SEND_TICK_MS = 30_000
+
+/** A lost answer moves to another server once its own has been unreachable this long (design D7). */
+export const RESEND_ELSEWHERE_MS = 60_000
 
 /** Backoff after `INTERNAL` or no answer: 5 s doubling, capped at 5 minutes. */
 const BACKOFF_BASE_MS = 5_000
@@ -88,6 +102,10 @@ export interface OutgoingItem {
   readAt: number
   state: OutgoingState
   attempted?: true
+  /** Every server a request went to, in order of the last request; `""` is the primary. Absent: the primary only. */
+  attemptedVia?: string[]
+  /** Servers that answered "not stored" since their last request. */
+  notStoredOn?: string[]
   retryAt?: number
   retries?: number
   /** What the last answer made it wait for. */
@@ -130,6 +148,13 @@ export interface TeamPort {
   operations(): string[]
   refreshMembers(options: { maxWaitMs?: number }): Promise<TeamMember[] | null>
   request(m: string, p: Record<string, unknown>): Promise<Answer>
+  /** The server a new request for `m` goes to now (`team-servers`, design D6), or `null` when none can take it. */
+  preferredServer(m: string): string | null
+  /** Whether that server's connection is authenticated and offers `m`. */
+  available(server: string, m: string): boolean
+  /** Since when that server has been unreachable in this run (or since the primary stopped listing it); `null` when up. */
+  downSince(server: string): number | null
+  requestOn(server: string, m: string, p: Record<string, unknown>): Promise<Answer>
 }
 
 export interface TeammateOutboxDeps {
@@ -193,6 +218,42 @@ export function teammateText(value: string): string {
 
 function sameStamp(a: MembershipStamp, b: MembershipStamp | null): boolean {
   return b !== null && a.server === b.server && a.memberId === b.memberId
+}
+
+/** The servers a request for the item went to (`""` is the primary). */
+function attemptsOf(item: OutgoingItem): string[] {
+  return item.attemptedVia ?? (item.attempted ? [''] : [])
+}
+
+/** The item with `server` recorded as requested now, unanswered (design D7). */
+function markRequested(item: OutgoingItem, server: string): OutgoingItem {
+  const via = [...attemptsOf(item).filter((v) => v !== server), server]
+  const notStored = (item.notStoredOn ?? []).filter((v) => v !== server)
+  const next: OutgoingItem = { ...item, attempted: true }
+  delete next.attemptedVia
+  delete next.notStoredOn
+  if (!(via.length === 1 && via[0] === '')) next.attemptedVia = via
+  if (notStored.length > 0) next.notStoredOn = notStored
+  return next
+}
+
+/**
+ * The item after `server` answered that it did not store it. `cleared`: every server it went to has said so — the
+ * handoff is on no server, and `attempted` goes (Discard is offered again).
+ */
+function markNotStored(item: OutgoingItem, server: string): { next: OutgoingItem; cleared: boolean } {
+  const via = attemptsOf(item)
+  const notStored = [...new Set([...(item.notStoredOn ?? []), server])]
+  const cleared = via.every((v) => notStored.includes(v))
+  const next: OutgoingItem = { ...item }
+  delete next.notStoredOn
+  if (cleared) {
+    delete next.attempted
+    delete next.attemptedVia
+  } else {
+    next.notStoredOn = notStored
+  }
+  return { next, cleared }
 }
 
 function digest(sessionId: string, to: string, title: string, body: string): string {
@@ -287,6 +348,8 @@ export class TeammateOutbox {
     let phase: OutgoingView['phase']
     if (item.state === 'confirmed') {
       if (this.#inflight.has(item.id)) phase = 'sending'
+      // A refusal while another server it went to has not answered: it waits for that server (design D7).
+      else if (item.refusal) phase = 'waiting-connection'
       else if (item.retryAt !== undefined && item.retryAt > now) phase = item.waiting === 'RATE_LIMITED' ? 'rate-limited' : 'retrying'
       else if (!connected) phase = 'waiting-connection'
       else phase = 'sending'
@@ -393,7 +456,10 @@ export class TeammateOutbox {
       const item = this.#current(id)
       if (!item || item.state !== 'awaiting') return false
       this.#replace(item, { ...item, state: 'confirmed' })
-      if (!this.#canRequest()) this.#receipt(item, { status: 'held', code: 'NOT_CONNECTED', reason: teammateReceiptReason('NOT_CONNECTED') })
+      // "Waiting for a connection" only when no server could take it now (design D6).
+      if (this.#deps.team.preferredServer('handoff.send') === null) {
+        this.#receipt(item, { status: 'held', code: 'NOT_CONNECTED', reason: teammateReceiptReason('NOT_CONNECTED') })
+      }
       return true
     })
     if (applied) this.pump()
@@ -428,9 +494,35 @@ export class TeammateOutbox {
 
   // ---- Sending (design D5) ----
 
-  #canRequest(): boolean {
+  /** The membership's primary as the item records servers (`""`), and back. */
+  #key(server: string): string {
+    return server === this.#deps.team.membership()?.server ? '' : server
+  }
+
+  #address(key: string): string | null {
+    return key === '' ? (this.#deps.team.membership()?.server ?? null) : key
+  }
+
+  /** Where the item's next request goes now, or `null` while it waits (design D7). */
+  #target(item: OutgoingItem, now: number): string | null {
     const { team } = this.#deps
-    return team.connected() && team.operations().includes('handoff.send')
+    if (!item.attempted) return team.preferredServer('handoff.send')
+    const tried = attemptsOf(item)
+    const notStored = item.notStoredOn ?? []
+    if (item.refusal) {
+      // Refused by one server while another has not answered: only the unanswered ones, as they come back.
+      for (const key of tried) {
+        const address = this.#address(key)
+        if (!notStored.includes(key) && address && team.available(address, 'handoff.send')) return address
+      }
+      return null
+    }
+    const last = this.#address(tried[tried.length - 1] ?? '')
+    if (!last) return null
+    if (team.available(last, 'handoff.send')) return last
+    const down = team.downSince(last)
+    if (down !== null && now - down >= RESEND_ELSEWHERE_MS) return team.preferredServer('handoff.send')
+    return null
   }
 
   /** Sends what is due, one at a time, oldest first. On Send, on `connected`, and on the tick. Never throws. */
@@ -459,24 +551,28 @@ export class TeammateOutbox {
   async #drain(): Promise<void> {
     const tried = new Set<string>()
     for (;;) {
-      if (!this.#canRequest()) return
       const now = this.#now()
       const current = this.#deps.team.membership()
-      const next = this.#items.find(
-        (item) =>
-          item.state === 'confirmed' &&
-          !tried.has(item.id) &&
-          sameStamp(item.membership, current) &&
-          !(item.retryAt !== undefined && item.retryAt > now),
-      )
-      if (!next) return
-      tried.add(next.id)
+      let next: OutgoingItem | undefined
+      let target: string | null = null
+      for (const item of this.#items) {
+        if (item.state !== 'confirmed' || tried.has(item.id) || !sameStamp(item.membership, current)) continue
+        if (item.retryAt !== undefined && item.retryAt > now) continue
+        tried.add(item.id)
+        target = this.#target(item, now)
+        if (target) {
+          next = item
+          break
+        }
+      }
+      if (!next || !target) return
+      const server = target
       const ready = await this.#run(() => {
         // Discard may have come first: then there is nothing to send.
         const item = this.#items.find((i) => i.id === next.id)
         if (!item || item.state !== 'confirmed' || !sameStamp(item.membership, this.#deps.team.membership())) return null
-        // `attempted` before the request reaches the socket.
-        const marked: OutgoingItem = { ...item, attempted: true }
+        // `attempted`, and the server it goes to, before the request reaches the socket.
+        const marked = markRequested(item, this.#key(server))
         this.#replace(item, marked)
         this.#inflight.add(item.id)
         return marked
@@ -485,25 +581,25 @@ export class TeammateOutbox {
       this.#deps.onChange()
       let answer: Answer | null
       try {
-        answer = await this.#deps.team.request('handoff.send', {
+        answer = await this.#deps.team.requestOn(server, 'handoff.send', {
           clientId: ready.clientId,
           to: ready.to,
           payload: { enc: 'none', title: ready.title, body: ready.body },
         })
       } catch {
+        // The connection ended before the answer, or a request timeout ended it: a lost answer.
         answer = null
       }
       await this.#run(() => {
         this.#inflight.delete(ready.id)
-        this.#apply(ready.id, answer)
+        this.#apply(ready.id, answer, server)
       })
-      // A lost answer means the connection is gone: stop until the next `connected`.
-      if (answer === null) return
+      // A lost answer no longer stops the queue: the next item goes to whichever server is preferred now.
     }
   }
 
-  /** The answer table of design D5. `null`: the connection ended before the answer. */
-  #apply(id: string, answer: Answer | null): void {
+  /** The answer table of design D5, per server (design D7). `null`: the connection ended before the answer. */
+  #apply(id: string, answer: Answer | null, server: string): void {
     const item = this.#items.find((i) => i.id === id)
     if (!item) return
     if (answer === null) {
@@ -521,8 +617,10 @@ export class TeammateOutbox {
       if (handoffId && this.#deps.recordSend) {
         // Before the outgoing write below: the other order loses the title on a crash in between.
         const now = this.#now()
+        const via = this.#key(server)
         this.#deps.recordSend({
           membership: item.membership,
+          ...(via !== '' ? { via } : {}),
           clientId: item.clientId,
           handoffId,
           seq: typeof r.handoff?.seq === 'number' ? r.handoff.seq : 0,
@@ -541,6 +639,9 @@ export class TeammateOutbox {
         ...(noDevice ? { noDevice: true } : {}),
       }
       delete sent.attempted
+      delete sent.attemptedVia
+      delete sent.notStoredOn
+      delete sent.refusal
       delete sent.retryAt
       delete sent.waiting
       this.#receipt(item, {
@@ -558,8 +659,9 @@ export class TeammateOutbox {
     switch (code) {
       case 'RATE_LIMITED': {
         const at = typeof answer.e.detail?.retryAt === 'number' ? answer.e.detail.retryAt : this.#now() + RATE_LIMIT_FALLBACK_MS
-        const next: OutgoingItem = { ...item, retryAt: at, waiting: 'RATE_LIMITED' }
-        delete next.attempted // the server did not store it: Discard is offered again
+        // This server did not store it; Discard is offered again only when no other server may hold it.
+        const { next: marked } = markNotStored(item, this.#key(server))
+        const next: OutgoingItem = { ...marked, retryAt: at, waiting: 'RATE_LIMITED' }
         this.#replace(item, next)
         this.#receipt(item, { status: 'held', code, reason: teammateReceiptReason(code), at: new Date(at).toISOString() })
         return
@@ -568,8 +670,19 @@ export class TeammateOutbox {
       case 'RECIPIENT_IS_SELF':
       case 'BAD_PARAMS':
       case 'HANDOFF_ID_REUSED': {
-        const refused: OutgoingItem = { ...item, state: 'refused', refusal: { code } }
-        delete refused.attempted
+        const { next: marked, cleared } = markNotStored(item, this.#key(server))
+        if (!cleared) {
+          // Another server it went to may hold it: still confirmed, the reason shown, waiting for that server
+          // (design D7). Not `refused`: that offers dismissal, is skipped by the discard sweep, and its permanent
+          // receipt would make the agent write the handoff again.
+          const waiting: OutgoingItem = { ...marked, refusal: { code } }
+          delete waiting.retryAt
+          delete waiting.waiting
+          this.#replace(item, waiting)
+          this.#receipt(item, { status: 'held', code, reason: teammateReceiptReason(code) })
+          return
+        }
+        const refused: OutgoingItem = { ...marked, state: 'refused', refusal: { code } }
         delete refused.retryAt
         delete refused.waiting
         this.#replace(item, refused)
@@ -577,10 +690,9 @@ export class TeammateOutbox {
         return
       }
       case 'AUTH_FAILED': {
-        // The request did nothing, and the credential is discarded next (then the sweep refuses it, temporarily).
-        const next: OutgoingItem = { ...item }
-        delete next.attempted
-        this.#replace(item, next)
+        // The request did nothing, and the credential is discarded next (then the sweep refuses it — temporarily
+        // only when no server may hold it).
+        this.#replace(item, markNotStored(item, this.#key(server)).next)
         return
       }
       default: {
@@ -720,6 +832,8 @@ export function parseOutgoing(text: string): OutgoingItem[] | null {
       readAt: e.readAt,
       state: e.state as OutgoingState,
       ...(e.attempted === true ? { attempted: true as const } : {}),
+      ...(Array.isArray(e.attemptedVia) && e.attemptedVia.length > 0 && e.attemptedVia.every(str) ? { attemptedVia: e.attemptedVia as string[] } : {}),
+      ...(Array.isArray(e.notStoredOn) && e.notStoredOn.length > 0 && e.notStoredOn.every(str) ? { notStoredOn: e.notStoredOn as string[] } : {}),
       ...(typeof e.retryAt === 'number' ? { retryAt: e.retryAt } : {}),
       ...(typeof e.retries === 'number' ? { retries: e.retries } : {}),
       ...(e.waiting === 'RATE_LIMITED' || e.waiting === 'RETRYING' ? { waiting: e.waiting } : {}),

@@ -36,3 +36,20 @@ test('the relay part carries counts and reasons only, and only with a membership
   assert.doesNotMatch(JSON.stringify(view), /g_SECRET|PLAINTEXT/)
   assert.equal(projectTeam({ ...SNAPSHOT, membership: null }, relay).relay, undefined)
 })
+
+test('the servers carry address, role, pinned and state — never the team id or a pin value (team-servers)', () => {
+  const snapshot: TeamSnapshot = {
+    ...SNAPSHOT,
+    membership: { ...SNAPSHOT.membership!, teamId: 'team_SECRET', servers: [{ address: 'wss://b.example.com', fingerprint: 'F'.repeat(64) }] },
+    servers: [
+      { address: 'wss://team.example.com', role: 'primary', pinned: true, state: 'reconnecting', reason: 'TIMEOUT', nextAt: 5 },
+      { address: 'wss://b.example.com', role: 'secondary', pinned: true, state: 'set-aside', reason: 'REFUSED' },
+    ],
+  }
+  const view = projectTeam(snapshot)
+  assert.deepEqual(view.servers?.map((s) => [s.role, s.state, s.reason]), [
+    ['primary', 'reconnecting', 'TIMEOUT'],
+    ['secondary', 'set-aside', 'REFUSED'],
+  ])
+  assert.doesNotMatch(JSON.stringify(view), /team_SECRET|FFFFFFFF|AAAAAAAA/)
+})

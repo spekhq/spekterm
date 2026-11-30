@@ -21,12 +21,13 @@ desktop you paired (its fingerprint comes from the pairing code), so no one in b
 developer.
 
 **Through your team's server.** Only if your desktop is on a team and you turned on its setting to reach the desktop
-through the team server, the desktop gives the app a pass for that server, and the app can also reach the desktop through
-it when no direct address works. That server is spekterm-server run by your team, the one your desktop is a member of —
-not by the app's developer. The connection to your desktop stays encrypted end to end: inside it, the app still accepts
-only your desktop's certificate, so the team's server cannot read or change what passes. The team's server does see your
-phone's IP address, when it connects and for how long, how many bytes cross each way, and which pass it used; its logs
-record ids, durations and byte counts, not addresses or content. Pairing always happens directly.
+through the team server, the desktop gives the app a pass for that server — one for each of your team's servers, if it
+runs several — and the app can also reach the desktop through any of them when no direct address works. Those servers
+are spekterm-server run by your team, the ones your desktop is a member of — not by the app's developer. The connection to your desktop stays encrypted end to end: inside it, the app still accepts
+only your desktop's certificate, so the team's servers cannot read or change what passes. For a connection through it,
+a team server does see your phone's IP address, when it connects and for how long, how many bytes cross each way, and
+which pass it used; its logs record ids, durations and byte counts, not addresses or content. Each server's operator
+sees this only for the connections that go through that server. Pairing always happens directly.
 
 ## What goes to your desktop
 

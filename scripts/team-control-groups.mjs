@@ -51,7 +51,8 @@ export const MUTATIONS = [
   },
   {
     name: 'generation-check-removed',
-    file: 'src/main/team-service.ts',
+    // Each server's link has its own generation since `team-server-failover` (`team-link.ts`).
+    file: 'src/main/team-link.ts',
     from: `  #onEnd(end: ConnectionEnd, generation: number): void {
     if (generation !== this.#generation) return`,
     to: `  #onEnd(end: ConnectionEnd, generation: number): void {`,
@@ -82,12 +83,12 @@ export const MUTATIONS = [
     name: 'acknowledge-before-storing',
     file: 'src/main/teammate-inbox.ts',
     from: `    this.#save([...this.#entries, entry])
-    if (this.#deps.team.operations().includes('handoff.received')) {
-      this.#acknowledge(offer.id)
+    if (this.#deps.team.available(address, 'handoff.received')) {
+      this.#acknowledge(entry)
       return
     }`,
-    to: `    if (this.#deps.team.operations().includes('handoff.received')) {
-      this.#acknowledge(offer.id)
+    to: `    if (this.#deps.team.available(address, 'handoff.received')) {
+      this.#acknowledge(entry)
       this.#save([...this.#entries, entry])
       return
     }
@@ -174,6 +175,35 @@ export const MUTATIONS = [
     testFile: 'src/main/teammate-return.test.ts',
     expectRed: 'one at a time: a report made while one is in flight waits for its answer',
     why: 'Two reports of one handoff in flight at once: a lost answer could be overtaken by a later report (rule 3).',
+  },
+  // ---- More than one server (`team-server-failover`) ----
+  {
+    name: 'events-dropped-before-auth',
+    file: 'src/main/team-connection.ts',
+    from: `      if (this.#live) this.#options.onEvent(frame.k, frame.d)
+      else this.#queued.push({ kind: frame.k, data: frame.d })`,
+    to: `      if (this.#authenticated) this.#options.onEvent(frame.k, frame.d)`,
+    section: 'runFailover',
+    expectRed: 'a handoff written together with the hello answer reaches the inbox',
+    why: 'An event in the same read as the hello answer is dropped, and the server offers that handoff to this connection once.',
+  },
+  {
+    name: 'secondary-uses-primary-table',
+    file: 'src/main/team-service.ts',
+    from: `      const mapped = secondaryOutcome(outcome)`,
+    to: `      const mapped = outcome as ReturnType<typeof secondaryOutcome>`,
+    section: 'runRefusingSecondary',
+    expectRed: 'a refusing secondary is set aside and the membership stays',
+    why: 'A misconfigured secondary answering AUTH_FAILED makes the whole team discard its credentials.',
+  },
+  {
+    name: 'send-on-primary-only',
+    file: 'src/main/team-service.ts',
+    from: `    return available.find((l) => now - (l.view().upSince ?? now) >= settled) ?? available[0] ?? null`,
+    to: `    return available.find((l) => l.role === 'primary') ?? null`,
+    section: 'runFailover',
+    expectRed: 'with the primary stopped, a confirmed handoff goes through the secondary',
+    why: 'With the primary down nothing is sent: the outage the change exists for.',
   },
 ]
 

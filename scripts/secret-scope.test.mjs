@@ -124,9 +124,15 @@ const ENDPOINT_WRITERS = [
  * The team server's address is the device secret's destination (`team-membership`, `secret-scope`). It is written
  * only by `TeamStore.setMembership`, called only from `team-service.ts`'s join path (`joinTeam`), which is called only
  * from the IPC join handler — the user's click in Settings. Two pins, the same posture as Slack's endpoint writer.
+ *
+ * **The team's secondaries** (`team-server-failover`) are further destinations of the same secret. They are written only
+ * by `TeamStore.setServers`, called only from `team-service.ts`'s adoption of the primary's own `join` / `hello`
+ * answer. Which answer feeds it is not visible to a file-scoped guard: a behavior test in `team-service.test.ts` (a
+ * secondary's answer carrying `servers` changes nothing) carries that half.
  */
 const TEAM_ADDRESS_WRITERS = [
   { method: 'setMembership', allowed: [join('src', 'main', 'team-service.ts')] },
+  { method: 'setServers', allowed: [join('src', 'main', 'team-service.ts')] },
   { method: 'joinTeam', allowed: [join('src', 'main', 'ipc', 'team.ts')] },
 ]
 
@@ -449,6 +455,7 @@ test('⑤ the team server address is written only through the join path', () => 
 
 test('control: a call of the team address writers is found in any module', () => {
   assert.deepEqual(findMethodCalls('store.setMembership(fromDelivery)', 'setMembership'), [1])
+  assert.deepEqual(findMethodCalls('store.setServers({ servers })', 'setServers'), [1])
   assert.deepEqual(findMethodCalls('const x = 1\nservice.joinTeam(input)', 'joinTeam'), [2])
   assert.deepEqual(findMethodCalls('names.join(", ")', 'joinTeam'), [])
 })

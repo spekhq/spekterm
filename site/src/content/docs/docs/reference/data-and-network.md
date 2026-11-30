@@ -49,6 +49,12 @@ sender, recipient, times and status after that; **a decline reason or completion
 it was written; and each handoff's record for your Sent list for 90 days after its last change. **Its operator can read everything that passes through it**: nothing is end-to-end encrypted. See
 [Teams](/docs/using/teams/).
 
+**A team with more than one server.** If your team runs several servers, the server you joined (the primary) lists
+the others, and spekterm connects to them as well — **only to the servers that list names**, over TLS (to exactly the
+certificate the list names, when it names one) — keeping one connection open to each. Your device's credential goes
+to each of them, each holds the team's member list and your devices, and each one's operator can read the handoffs
+that pass through that server.
+
 ## Remote access (off unless you turn it on)
 
 When you turn on **remote access**, spekterm **listens** for connections on one port (47615 unless you change
@@ -61,8 +67,9 @@ push service or server run by the project is involved. While remote access is of
 
 **Through your team's server (off unless you turn it on).** If you are on a team and turn on **Reach this desktop
 from your phones through the team server** (Settings → Team), spekterm gives each paired phone a pass for your team's
-server. When one of your phones asks for it, spekterm connects to **that same server** — the one you joined, never
-another — and the server joins the two connections. What crosses is your phone's encrypted connection to your
+server — for each of its servers, if it runs several. When one of your phones asks for it through one of them,
+spekterm connects to **that same server** — a server of your own team, never another — and the server joins the two
+connections. What crosses is your phone's encrypted connection to your
 computer, checked against your computer's certificate as on a direct connection: **the server cannot read or change
 it**. The server does see which phone reaches your computer, when, for how long, from which address, and how many bytes
 cross each way. Pairing still happens only directly. See [Remote access](/docs/using/remote-access/#through-your-teams-server).

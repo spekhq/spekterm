@@ -192,11 +192,13 @@ forward), the phone cannot connect, and it is told nothing — unless it can go 
 If you are on a [team](/docs/using/teams/) whose server offers it, **Settings → Team** has **Reach this desktop from
 your phones through the team server** (off until you turn it on; shown while remote access is on). With it on:
 
-- spekterm asks the server for a pass for each paired phone and gives it to that phone over its own connection. A
-  phone you pair later gets one too. Unpairing a phone, turning the switch off, resetting remote access or leaving the
+- spekterm asks the server for a pass for each paired phone and gives it to that phone over its own connection — one
+  pass per server, if your team runs several, so the phone can come through any of them. A phone you pair later gets
+  one too. Unpairing a phone, turning the switch off, resetting remote access or leaving the
   team takes them back.
 - Away from your computer's network, the phone tries its direct addresses first, then asks the server. spekterm then
-  connects to the server it is a member of — never to an address from anywhere else — and the server joins the two.
+  connects to that same server, one of its own team's — never to an address from anywhere else — and the server joins
+  the two.
 - The phone's connection is still encrypted all the way to your computer and checked against your computer's
   certificate, so **the server cannot read or change it**. The server sees which phone connects, when, for how long,
   from which address, and how many bytes cross.

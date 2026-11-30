@@ -64,8 +64,11 @@ to whom, and when). A decline reason or a completion report sent back is kept fo
 each handoff's record — who, to whom, when, its status — for 90 days after its last change, so your Sent list can be
 rebuilt on another device. See [Data and network](/docs/reference/data-and-network/).
 
+If your team runs **more than one server** (below), each server's operator sees what passes through that server, and
+every server holds the team's member list and your devices.
+
 **Your phones, through the server.** If the server offers it, you can let your paired phones reach this computer
-through the server when they are away from its network. The server passes their encrypted connection on without
+through the server — through each of your team's servers, if it runs several — when they are away from its network. The server passes their encrypted connection on without
 reading it; it sees which phone connects, when, for how long and how much. Off until you turn it on in **Settings →
 Team**. See [Remote access](/docs/using/remote-access/#through-your-teams-server).
 
@@ -79,6 +82,26 @@ read it.
 While the feature is on, spekterm keeps one connection open to the server and reconnects when it drops, waiting
 longer between attempts (up to five minutes). **Settings → Team** shows the state: connected, reconnecting (and
 when it tries next), or stopped. Turning the feature off closes the connection and keeps your membership.
+
+### More than one server
+
+A team may run a **primary** server and up to eight **secondaries**, so it keeps working while one of them is down.
+You join through the primary as usual; spekterm learns the others from it — never from anything else — and keeps a
+connection open to each. **Settings → Team** then lists every server with its state.
+
+- New handoffs go to the first server that is up, the primary first. When the primary comes back, it is used again
+  after it has stayed up for 30 seconds.
+- A handoff whose answer was lost is sent again — as the same handoff — through another server once its own has been
+  unreachable for a minute. Your teammate still sees it once, and your Sent list shows one line for it.
+- A handoff you receive is confirmed, and reported on, only through the server it came from; if that server is down,
+  the report waits for it.
+- Your phones get a pass for each server and can come through any of them.
+
+If a secondary **refuses this device**, belongs to another team, or its certificate changed, spekterm stops using that
+one server, keeps your membership, tells you once, and tries it again later. The team keeps working through the
+others; the server's operator may need to fix it. If the primary stops listing a secondary, spekterm stops connecting
+to it; what it still held for you waits in case it comes back, and after 30 days spekterm shows or reports what is
+left.
 
 It **stops**, tells you why, marks **Team** in the Settings list, and sends one desktop notification when only
 you can resolve it:

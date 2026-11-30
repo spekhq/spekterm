@@ -42,6 +42,18 @@ class FakeTeam implements SentTeamPort {
     if (!next) return { ok: true, r: { records: [], more: false, latest: 0, reset: false } }
     return next(p)
   }
+  /** Which servers are up (unset: the stamp's server alone, while `isConnected`). */
+  serversUp: Set<string> | null = null
+  /** The server of each request, in order. */
+  servers: string[] = []
+  available(server: string, m: string): boolean {
+    const up = this.serversUp ? this.serversUp.has(server) : this.isConnected && server === this.stamp?.server
+    return up && this.ops.includes(m)
+  }
+  requestOn(server: string, m: string, p: Record<string, unknown>): Promise<Answer> {
+    this.servers.push(server)
+    return this.request(m, p)
+  }
 }
 
 function rec(id: string, seq: number, status: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
@@ -312,3 +324,118 @@ describe('teammate-sent: what the renderer gets (D4)', () => {
   })
 })
 
+
+describe('more than one server (team-server-failover, design D9)', () => {
+  const B = 'wss://team-b2.example:8443'
+  const two = () => {
+    const h = make()
+    h.team.serversUp = new Set([A.server, B])
+    return h
+  }
+
+  it('each server is synchronized from its own cursor', async () => {
+    // Control: one cursor per membership → the secondary is asked after the primary's 120.
+    const h = two()
+    h.team.answers.push(page([rec('h1', 120, 'delivered')]))
+    await h.sent.sync(A.server)
+    h.team.answers.push(page([rec('h2', 7, 'delivered')]))
+    await h.sent.sync(B)
+    h.team.answers.push(page([]), page([]))
+    await h.sent.sync(A.server)
+    await h.sent.sync(B)
+    assert.deepEqual(h.team.requests.slice(2), [{ after: 120 }, { after: 7 }])
+    assert.deepEqual(h.team.servers, [A.server, B, A.server, B])
+    assert.equal(h.sent.cursor(B)?.lastSeq, 7)
+  })
+
+  it('a reset on one server leaves the other server’s records unmarked', async () => {
+    const h = two()
+    h.team.answers.push(page([rec('h1', 5, 'delivered')]))
+    await h.sent.sync(A.server)
+    h.team.answers.push(page([rec('h2', 9, 'delivered', { clientId: 'c_h2' })]))
+    await h.sent.sync(B)
+    h.team.answers.push(page([], false, true))
+    await h.sent.sync(B)
+    const rows = h.sent.list()
+    assert.equal(rows.find((r) => r.id === 'h1')?.unknownToServer, undefined)
+    assert.equal(rows.find((r) => r.id === 'h2')?.unknownToServer, true)
+  })
+
+  it('the same seq on two servers is two different records', async () => {
+    const h = two()
+    h.team.answers.push(page([rec('h1', 3, 'delivered')]))
+    await h.sent.sync(A.server)
+    h.team.answers.push(page([rec('h9', 3, 'delivered', { clientId: 'c_h9' })]))
+    await h.sent.sync(B)
+    assert.equal(h.sent.list().length, 2)
+  })
+
+  it('delivered on one server and done on the other is one row, done, notified once', async () => {
+    // Control: no merge by clientId → two rows.
+    const h = two()
+    h.pending.add('c_h1')
+    h.team.answers.push(page([rec('h1', 4, 'delivered')]))
+    await h.sent.sync(A.server)
+    h.team.answers.push(page([rec('h1b', 6, 'done', { clientId: 'c_h1', changedAt: Date.now() + 100, sentAt: 1_500 })]))
+    await h.sent.sync(B)
+    const rows = h.sent.list()
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].status, 'done')
+    assert.equal(rows[0].id, 'h1', 'the row is named by the copy sent first')
+    assert.deepEqual(h.notices.map((n) => n.status), ['done'])
+    // The primary's copy advancing less later changes nothing.
+    h.sent.status(rec('h1', 8, 'delivered', { changedAt: Date.now() + 200 }), A.server)
+    assert.equal(h.sent.list()[0].status, 'done')
+    assert.equal(h.sent.list()[0].id, 'h1')
+    assert.equal(h.notices.length, 1)
+  })
+
+  it('an expired copy beside a pending one shows pending and notifies nothing', async () => {
+    // Control: notify per record → an expiry notification.
+    const h = two()
+    h.team.answers.push(page([rec('h1', 4, 'pending')]))
+    await h.sent.sync(B)
+    h.team.answers.push(page([rec('h1a', 5, 'pending', { clientId: 'c_h1' })]))
+    await h.sent.sync(A.server)
+    h.sent.status(rec('h1a', 9, 'expired', { clientId: 'c_h1' }), A.server)
+    assert.equal(h.sent.list()[0].status, 'pending')
+    assert.deepEqual(h.notices, [])
+  })
+
+  it('a newer report on the merged done row notifies again', async () => {
+    // Control: notify only when the merged status changes → the second report is silent.
+    const h = two()
+    h.team.answers.push(page([rec('h1', 4, 'delivered')]))
+    await h.sent.sync(A.server)
+    h.team.answers.push(page([rec('h1b', 6, 'delivered', { clientId: 'c_h1' })]))
+    await h.sent.sync(B)
+    h.sent.status(rec('h1b', 7, 'done', { clientId: 'c_h1', reports: 1 }), B)
+    h.sent.status(rec('h1b', 8, 'done', { clientId: 'c_h1', reports: 2 }), B)
+    assert.deepEqual(h.notices.map((n) => n.status), ['done', 'done'])
+  })
+
+  it('a send answered by a secondary is recorded there, and a single server writes no via', async () => {
+    const h = two()
+    send(h.sent, { via: B })
+    assert.match(fs.readFileSync(h.file, 'utf8'), /"via": "wss:\/\/team-b2\.example:8443"/)
+    const single = make()
+    send(single.sent)
+    single.team.answers.push(page([rec('h1', 4, 'delivered')]))
+    await single.sent.sync(A.server)
+    assert.doesNotMatch(fs.readFileSync(single.file, 'utf8'), /"via"/)
+  })
+})
+
+describe('more than one server: an expired twin (team-server-failover, design D9)', () => {
+  it('an expired copy beside a delivered one shows delivered and notifies nothing', async () => {
+    const h = make()
+    h.team.serversUp = new Set([A.server, 'wss://team-b2.example:8443'])
+    h.team.answers.push(page([rec('h1', 4, 'delivered')]))
+    await h.sent.sync(A.server)
+    h.team.answers.push(page([rec('h1b', 5, 'pending', { clientId: 'c_h1' })]))
+    await h.sent.sync('wss://team-b2.example:8443')
+    h.sent.status(rec('h1b', 9, 'expired', { clientId: 'c_h1' }), 'wss://team-b2.example:8443')
+    assert.equal(h.sent.list()[0].status, 'delivered')
+    assert.deepEqual(h.notices, [])
+  })
+})

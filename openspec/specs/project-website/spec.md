@@ -315,8 +315,11 @@ spekterm's documentation SHALL state, in a page about data and network:
   credentials are saved; remote `https:` images in rendered markdown; links the user opens, in the user's
   browser;
 - **the team server** (`team-membership`): that the app connects to one only while the user has turned the Team
-  feature on, only to the address in the invite the user pasted, over TLS (pinned when the invite carries a
-  fingerprint); that it keeps one connection open while on and reconnects when it drops; what passes through it and
+  feature on, only to the address in the invite the user pasted and — when the team runs more than one server
+  (`team-servers`) — to the further servers that server lists, over TLS (pinned when the invite or that list carries a
+  fingerprint); that it keeps one connection open to each of them while on and reconnects when one drops; that the
+  device's credential goes to each of them, and each one's operator can read what passes through that server and holds
+  the team's member list; what passes through it and
   what the server keeps (the device's credential at authentication, the member's handle and display name, the
   device's name, the team's member list, and **handoffs to and from teammates** — their title and body kept until
   delivered or expired, their sender, recipient, times and status after that; see `teammate-handoff`; **a decline
@@ -331,8 +334,8 @@ spekterm's documentation SHALL state, in a page about data and network:
 - that the app listens for connections only while the user has turned remote access on. At that time it
   listens on the configured port on every network interface, only paired devices can use the
   connection, and a phone is told of events only over its own connection. **The relay** (`phone-relay`): only while
-  the user has also turned on reaching the desktop through the team server, the app connects to the team server it is
-  a member of when one of its paired phones asks for it, carrying that phone's encrypted connection to the desktop,
+  the user has also turned on reaching the desktop through the team server, the app connects to the team server through which
+  one of its paired phones asks for it, carrying that phone's encrypted connection to the desktop,
   which the server cannot read; that the server learns which phone reaches the desktop, when, for how long and how
   many bytes; and that the app opens no connection for an event;
 - which programs the app starts that make their own connections: the `claude` CLI; the `openspec` CLI,
@@ -366,8 +369,8 @@ allow-list names this page.
 #### Scenario: The page states the team server connection
 
 - **WHEN** spekterm's data and network page of the built site is read in either language
-- **THEN** it states that the app connects to a team server only while the Team feature is on and only to the
-  address from the invite, that the connection stays open while on, what the server keeps — handoffs to and from
+- **THEN** it states that the app connects to team servers only while the Team feature is on and only to the
+  address from the invite and the servers it lists, that a connection to each stays open while on, what the server keeps — handoffs to and from
   teammates among it, decline reasons and reports with their 30 days, and the Sent list's records with their 90
   days — and that the server's operator can read what passes through it
 

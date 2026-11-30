@@ -14,13 +14,14 @@ spekterm SHALL be able to belong to one team on one spekterm-server (protocol ve
 
 The feature SHALL be **off** until the user turns it on in Settings. While it is off, spekterm SHALL open no
 connection to any team server and SHALL send nothing to one. While it is on, spekterm SHALL hold **at most one**
-connection, to the server of the membership it holds, and only while it holds a device credential; with no
+connection to each server of the membership it holds — the server it joined and, on a team with more than one server,
+each secondary that server lists (`team-servers`) — and only while it holds a device credential; with no
 membership it SHALL connect only to inspect or redeem an invite the user pasted, when the user asks. **Relay legs**
-(`phone-relay`) are the one addition: while the relay setting is on, spekterm SHALL also open a connection to that same
-server's `/relay` path for each tunnel one of its paired phones asks for, and none otherwise. Legs neither replace
-nor are replaced by the one `/connect` connection, and SHALL NOT be opened while the feature is off.
+(`phone-relay`) are the one addition: while the relay setting is on, spekterm SHALL also open a connection to the `/relay`
+path of the server that announced the tunnel for each tunnel one of its paired phones asks for, and none otherwise.
+Legs neither replace nor are replaced by a `/connect` connection, and SHALL NOT be opened while the feature is off.
 
-Turning the feature off SHALL close the connection and SHALL keep the membership and its credential, so turning it
+Turning the feature off SHALL close every connection and SHALL keep the membership and its credential, so turning it
 on again reconnects without a new invite. Turning it off SHALL NOT be presented as leaving the team.
 
 #### Scenario: A membership with the feature off opens no connection
@@ -36,7 +37,8 @@ on again reconnects without a new invite. Turning it off SHALL NOT be presented 
 
 #### Scenario: Relay legs open only for a phone's tunnel
 
-- **WHEN** the device is connected to its team with the relay setting on, and no phone asks for a tunnel
+- **WHEN** the device is connected to its team of one server with the relay setting on, and no phone asks for a
+  tunnel
 - **THEN** spekterm holds exactly one connection to the team server; once a phone asks for a tunnel and it is
   accepted, it holds one more, to the same server's `/relay`
 
@@ -58,7 +60,9 @@ not a valid invite. **Surrounding whitespace SHALL be ignored**: a link is paste
 
 The server address, and the fingerprint pinned with it, SHALL be written to the membership only by the user's
 join, from the link the user pasted. Nothing else — a handoff, an inbox delivery, an agent's outbox file, a
-message from the server — SHALL change where the credential is sent.
+message from the server — SHALL change where the credential is sent, with one exception: the secondaries listed in
+the `servers` field of that server's answer to the device's own `join` or `hello` (`team-servers`), each read by the
+same address rule as `s`.
 
 #### Scenario: A link with an http address is refused without connecting
 
@@ -158,8 +162,9 @@ secret store's wrapper): the answer's frame, an error built from it, and every l
 
 The secret SHALL NOT reach the renderer, any child process's environment, a diagnostic output, or any file spekterm
 writes for an agent or a terminal (the handoff introduction, relations, receipts, context files, scrollback). It
-SHALL be sent only in a `hello`, or in a `relay.accept` on a relay leg (`phone-relay`), to the server address of the
-membership it belongs to, over a connection whose certificate was verified.
+SHALL be sent only in a `hello`, or in a `relay.accept` on a relay leg (`phone-relay`), to a server of the membership
+it belongs to — the address the device joined, or a secondary the primary listed (`team-servers`) — over a
+connection whose certificate was verified.
 
 **Known gap, recorded and not claimed absent**: the secret store is a file owned by the user (`0600`), as the Slack
 tokens are. A process the user runs — an agent with a shell among them — can read it. spekterm never hands the
@@ -189,9 +194,15 @@ secret to an agent; it does not stop one that reads the user's files from findin
 
 #### Scenario: The relay leg carries the credential only to the membership's server
 
-- **WHEN** a phone's tunnel is accepted
-- **THEN** the device secret is sent in `relay.accept` on a connection to the membership's server address whose
+- **WHEN** a phone's tunnel is offered by one of the team's servers and accepted
+- **THEN** the device secret is sent in `relay.accept` on a connection to that server's stored address whose
   certificate was verified, and in no other frame of that leg
+
+#### Scenario: The credential goes to a listed secondary and nowhere else
+
+- **WHEN** the primary lists one secondary, and a handoff, an agent's outbox file and the secondary's own answer each
+  name a further address
+- **THEN** `hello` with the device secret is sent to the primary and the listed secondary only
 
 ### Requirement: Nothing is sent before the server's certificate is verified
 
@@ -200,10 +211,12 @@ Every connection to a team server SHALL be TLS, to `<server address>/connect` or
 before the server's certificate is verified** — the WebSocket upgrade request included; only the TLS handshake
 itself precedes the check:
 
-- **with a pinned fingerprint**: the SHA-256 of the server's leaf certificate in DER SHALL equal the pin; no
-  certificate authority and no host name are checked. A certificate that does not match SHALL stop the connection
-  (see "A stop that needs the user is visible"): the server's certificate changed since joining, and a new device
-  invite is needed;
+- **with a pinned fingerprint** (the invite's for the server the device joined, the primary's latest list's for a
+  secondary, `team-servers`): the SHA-256 of the server's leaf certificate in DER SHALL equal the pin; no
+  certificate authority and no host name are checked. A certificate of the server the device joined that does not
+  match SHALL stop the connection (see "A stop that needs the user is visible"): the server's certificate changed
+  since joining, and a new device invite is needed. A secondary's certificate that does not match SHALL set that
+  secondary aside (`team-servers`) and stop nothing else;
 - **without one**: the certificate SHALL be verified against the operating system's trust store together with the
   roots bundled with the runtime, and the host name. A
   certificate that fails SHALL be retried with backoff and its reason shown — an expired or renewed certificate on
@@ -231,6 +244,12 @@ itself precedes the check:
 - **WHEN** a tunnel is accepted and the server presents a certificate other than the pinned one on the relay leg
 - **THEN** the leg is closed before any application data, the upgrade request included, is sent
 
+#### Scenario: A secondary's mismatched pin sets only it aside
+
+- **WHEN** the primary's list pins a secondary and the secondary presents another certificate
+- **THEN** nothing is sent to the secondary, it is shown as set aside, and the primary's connection and the membership
+  stay
+
 ### Requirement: Whether to reconnect follows the protocol's codes
 
 While the feature is on and a credential is held, spekterm SHALL keep the connection open, authenticating with
@@ -242,11 +261,16 @@ longer, capped at five minutes, with jitter), except where the table below says 
 | close 1001, a drop with no close code (1006), a network error, a certificate that fails verification (unpinned), no connection within the deadline, no ping from the server in time | reconnects with backoff |
 | close 4001 on the device's own connection | reconnects with backoff |
 | close 4003 after `INTERNAL` | reconnects with backoff |
+| `DEVICE_NOT_SYNCED` before 4003 (the server has not learned of this device yet) | reconnects with backoff, **keeps the credential** |
 | close 4004 (revoked), or `AUTH_FAILED` before 4003 | **discards the credential and the membership**, stops |
 | close 4006 (replaced by a newer connection of this device) | **stops**: another process or computer is using this credential |
 | `UNSUPPORTED_VERSION` before 4003 | stops (see "A version mismatch says which side is older") |
 | close 1003 or 1009, a frame over spekterm's own size bound, or `BAD_FRAME`, `NOT_AUTHENTICATED`, `UNKNOWN_OPERATION`, `BAD_PARAMS` before 4003 | stops: a fault in spekterm |
 | a pinned certificate that does not match | stops |
+
+**On a team with more than one server, this table is the primary's** (the server the device joined); each
+secondary's connection follows `team-servers`, where only a 4004 discards the credential and an `AUTH_FAILED` sets
+that secondary aside. A stop in this table ends every server's connection.
 
 **An error answered before authentication SHALL decide the outcome by itself**, whatever close follows it (4003,
 or a drop within that second); a 4003 with no recorded error is treated as `INTERNAL`. An `AUTH_FAILED` answered to
@@ -303,13 +327,19 @@ it.
   4006
 - **THEN** spekterm makes no further connection by itself and offers Reconnect
 
+#### Scenario: A device not yet known to the server keeps its credential
+
+- **WHEN** the primary, restored from a backup, answers `hello` with `DEVICE_NOT_SYNCED` and later accepts it
+- **THEN** spekterm keeps the credential and the membership, reconnects with backoff, and ends up connected
+
 ### Requirement: A version mismatch says which side is older
 
 spekterm SHALL offer the protocol versions it speaks in `invite.inspect`, `join` and `hello`. When the server
 answers `UNSUPPORTED_VERSION`, spekterm SHALL state which side is older, from `detail.supported`: when the server
 speaks only versions newer than spekterm's, that **spekterm** needs updating; when it speaks only older ones, that
-**the server** needs upgrading, which is the admin's to do. It SHALL NOT retry until the user asks or spekterm's
-version changes.
+**the server** needs upgrading, which is the admin's to do. When the server that answered is the one the device joined, spekterm SHALL NOT retry until the user asks or
+spekterm's version changes. A secondary that answers it is set aside and tried again as `team-servers` states, and
+the Team section shows which side is older on that server's line.
 
 #### Scenario: A server that speaks only a newer version
 
@@ -319,7 +349,8 @@ version changes.
 ### Requirement: A stop that needs the user is visible
 
 When the connection stops for a reason only the user can resolve — the device was revoked, the connection was
-replaced, the versions do not meet, the pinned certificate changed, or a fault in spekterm — spekterm SHALL:
+replaced, or, on the server the device joined, the versions do not meet, the pinned certificate changed, or a fault in
+spekterm — spekterm SHALL:
 
 - state the reason in the Team section, with what the user can do;
 - mark the Team section in Settings' list of sections, so it is visible without opening that section;
@@ -329,6 +360,9 @@ replaced, the versions do not meet, the pinned certificate changed, or a fault i
 After a stop for a changed certificate or a revocation, the Team section SHALL offer to paste a new invite. A device
 invite joined while a membership with a changed certificate is held SHALL replace that membership and its secret,
 and the section SHALL say the old device stays on the server's list until the admin revokes it.
+
+A secondary set aside (`team-servers`) is not such a stop: it is stated on that server's line in the Team section and
+notifies only as `team-servers` states.
 
 A connection that is only retrying SHALL NOT notify; the Team section SHALL state that it is reconnecting and when
 it tries next, so a failure and an idle wait can be told apart.
@@ -356,6 +390,12 @@ Settings SHALL contain a Team section. It SHALL state one of the following:
 and, while a membership is held: the team's name, the member's handle and display name, this device's name, the
 server address, and the team's members by handle and display name, as last fetched.
 
+When the team has secondaries (`team-servers`), the section SHALL also list every server — the primary first, then
+the secondaries in order — each with its role, whether it is pinned, and its state: connected, connecting,
+reconnecting (with when it tries next), or set aside with the reason (refused this device, another team, its
+certificate changed, another protocol version, a fault), saying that the team still works through the others. The
+team's own state SHALL read connected while any server is connected.
+
 The section SHALL state, next to the switch, that a team's server operator can read everything that passes through
 the server (protocol §8).
 
@@ -369,6 +409,12 @@ the server (protocol §8).
 
 - **WHEN** the user shows the Team section
 - **THEN** it states that the team server's operator can read what passes through it
+
+#### Scenario: The section lists every server and its state
+
+- **WHEN** the team has a primary and a secondary, the primary is down and the secondary is connected
+- **THEN** the section lists both addresses, the primary as reconnecting with its next attempt and the secondary as
+  connected, and the team's state reads connected
 
 ### Requirement: The device can be renamed
 
@@ -392,12 +438,14 @@ stale in the dangerous direction), which of the two will happen:
   addressed to them stop;
 - the member has other devices: only this device leaves; the member stays on the team on the others.
 
-On confirmation spekterm SHALL record that a leave is in progress (on disk) and send `device.leave`; once it is
+On confirmation spekterm SHALL record that a leave is in progress (on disk) and send `device.leave` — to the
+primary while it is connected, otherwise to a connected secondary (`team-servers`); once it is
 answered it SHALL discard the credential and the membership. The close 4004 that follows SHALL NOT be shown as a
-revocation. **While a leave is recorded as in progress, a 4004 or an `AUTH_FAILED` SHALL complete the leave**, also
+revocation. **While a leave is recorded as in progress, a 4004 from any server or an `AUTH_FAILED` from the primary SHALL
+complete the leave**, also
 after a lost answer or a restart, and SHALL NOT be shown as a revocation.
 
-While not connected, Leave SHALL NOT pretend to leave. The section SHALL instead offer **Remove from this computer**,
+While no server is connected, Leave SHALL NOT pretend to leave. The section SHALL instead offer **Remove from this computer**,
 stating that the server still lists this device until the admin revokes it.
 
 #### Scenario: Leaving from the last device says the member is removed
@@ -438,9 +486,10 @@ they are kept or shown: a member chooses their own display name.
 
 ### Requirement: Features follow the server's operations
 
-spekterm SHALL use an operation after authentication only when the server's `operations` list from the last
-`join` or `hello` answer names it, and SHALL hide or disable the control that needs it otherwise, saying the
-server does not offer it.
+spekterm SHALL send an operation after authentication to a server only when that server's `operations` list from
+its last `join` or `hello` answer names it. A control that needs an operation SHALL be offered when the stored list
+of the server the device joined, or the list of any server whose connection is authenticated (`team-servers`), names
+it, and SHALL otherwise be hidden or disabled, saying the server does not offer it.
 
 #### Scenario: A server without rename
 
@@ -478,3 +527,22 @@ secret with no membership, which is never sent and is removed at the next start.
 - **WHEN** spekterm starts and the membership file is not valid JSON
 - **THEN** spekterm starts with no membership, the damaged file is kept under another name, and the Team section
   says the membership could not be read
+
+### Requirement: Events that arrive with the authentication answer are delivered
+
+A server may send events right after its answer to `join` or `hello`, in the same read as the answer. spekterm SHALL
+keep every event that arrives on a connection before it has marked that connection authenticated, and SHALL deliver
+them, in order, once it does; a connection spekterm ends before that SHALL deliver none of them. (The server offers a
+pending handoff to a connection once: an event dropped here would stay assigned to that connection unseen until it
+ends.)
+
+#### Scenario: A handoff sent together with the hello answer is received
+
+- **WHEN** a handoff waits for this device, and the server writes the `hello` answer and its `handoff.incoming` in one
+  write
+- **THEN** spekterm stores and acknowledges the handoff on that connection
+
+#### Scenario: Events of a connection ended before authentication are dropped
+
+- **WHEN** a secondary's `hello` answer names another team and an event arrives with it
+- **THEN** the event is not delivered

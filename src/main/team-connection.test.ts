@@ -200,3 +200,59 @@ test('the unpinned trust anchors include the operating system’s, not only the 
   assert.ok(system.every((cert) => anchors.has(cert)), 'every system certificate is an anchor')
   assert.ok(get('default').every((cert) => anchors.has(cert)), 'every default (bundled + extra) certificate is an anchor')
 })
+
+// ---- Events that arrive with the authentication answer (`team-server-failover`, design D3) ----
+
+const helloWithEvents: Handler = (m) =>
+  m === 'hello'
+    ? {
+        ok: true,
+        r: { protocol: 1 },
+        events: [
+          { k: 'handoff.incoming', d: { id: 'h_1' } },
+          { k: 'relay.incoming', d: { tunnel: 't_1' } },
+        ],
+      }
+    : { ok: true, r: {} }
+
+test('events written together with the hello answer are kept and delivered after adoption', async () => {
+  // Control: today's rule (forward only when authenticated at arrival, drop otherwise) delivers nothing here — the
+  // answer and the events are dispatched in one read, before `markAuthenticated()` can run.
+  const server = await startTestServer(CERT, helloWithEvents)
+  const delivered: { kind: string; adopted: boolean }[] = []
+  let adopted = false
+  const connection = await TeamConnection.open({
+    server: server.server,
+    fingerprint: CERT.fingerprint,
+    onEvent: (kind) => delivered.push({ kind, adopted }),
+    onEnd: () => {},
+  })
+  try {
+    const answer = await connection.hello('d_1', new Secret('s3cret'))
+    assert.equal(answer.ok, true)
+    connection.markAuthenticated()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.deepEqual(delivered, [], 'nothing is delivered before the owner asks')
+    adopted = true
+    connection.deliverQueued()
+    assert.deepEqual(delivered, [
+      { kind: 'handoff.incoming', adopted: true },
+      { kind: 'relay.incoming', adopted: true },
+    ])
+  } finally {
+    connection.terminate()
+    await server.close()
+  }
+})
+
+test('events of a connection ended before authentication are never delivered', async () => {
+  const server = await startTestServer(CERT, helloWithEvents)
+  const delivered: string[] = []
+  const connection = await TeamConnection.open({ server: server.server, fingerprint: CERT.fingerprint, onEvent: (k) => delivered.push(k), onEnd: () => {} })
+  await connection.hello('d_1', new Secret('s3cret'))
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  connection.terminate()
+  connection.deliverQueued()
+  assert.deepEqual(delivered, [])
+  await server.close()
+})

@@ -161,6 +161,14 @@ export class TeamConnection {
   #nextId = 1
   readonly #pending = new Map<number, { resolve: (answer: Answer) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>()
   #authenticated = false
+  /**
+   * Events are held until the owner has adopted the authentication answer and calls `deliverQueued()` (design D3 of
+   * `team-server-failover`): a server may write its `hello` answer and the first `handoff.incoming` in one write, and
+   * `ws` dispatches both before `markAuthenticated()` could run. Protocol §11 offers a handoff to a connection once,
+   * so a dropped event would leave it assigned here, unseen, until the connection ends.
+   */
+  #live = false
+  #queued: { kind: string; data: unknown }[] = []
   #preAuthError: string | undefined
   #ended = false
   #connectTimer: NodeJS.Timeout | null = null
@@ -246,6 +254,22 @@ export class TeamConnection {
     return this.#authenticated
   }
 
+  /**
+   * Delivers the events held since the connection opened, in order, and every later one at once. Called by the owner
+   * **after** it has adopted the answer (operations, team id, status) — not inside `markAuthenticated()`. Nothing is
+   * delivered before authentication or after an end.
+   */
+  deliverQueued(): void {
+    if (this.#ended || !this.#authenticated || this.#live) return
+    this.#live = true
+    const queued = this.#queued
+    this.#queued = []
+    for (const { kind, data } of queued) {
+      if (this.#ended) return
+      this.#options.onEvent(kind, data)
+    }
+  }
+
   /** Sends one request and waits for its answer. Rejects when the connection ends first. */
   request(m: string, p?: Record<string, unknown>): Promise<Answer> {
     const ws = this.#ws
@@ -307,8 +331,9 @@ export class TeamConnection {
       }
       return
     }
-    if (frame.t === 'evt' && typeof frame.k === 'string' && this.#authenticated) {
-      this.#options.onEvent(frame.k, frame.d)
+    if (frame.t === 'evt' && typeof frame.k === 'string') {
+      if (this.#live) this.#options.onEvent(frame.k, frame.d)
+      else this.#queued.push({ kind: frame.k, data: frame.d })
     }
   }
 
@@ -320,6 +345,7 @@ export class TeamConnection {
   #end(end: ConnectionEnd): void {
     if (this.#ended) return
     this.#ended = true
+    this.#queued = []
     this.#abort.aborted = true
     this.#abort.socket?.destroy()
     if (this.#connectTimer) clearTimeout(this.#connectTimer)

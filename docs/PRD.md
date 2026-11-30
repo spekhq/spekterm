@@ -481,6 +481,13 @@ itself — a mailbox, a team directory, device credentials — and spekterm conn
 team (`team-membership`). The server's operator can read the handoffs (no end-to-end encryption in v1); the
 project runs no instance and has no paid tier.
 
+**2026-11-30: a team may run more than one server** (spekterm-server 0.5.0: one primary and up to eight secondaries,
+sharing only the membership). The team's only server once accepted TCP and never answered TLS for two days, and
+handoffs and the phone relay stopped with it. spekterm now holds a connection to every server the primary lists,
+sends through whichever is up, acknowledges and reports where each handoff was offered, and gives each phone a relay
+grant per server (`team-servers`). A secondary that refuses the device is set aside, never a reason to discard the
+credential; each server's operator sees what passes through that server.
+
 **2026-11: the team server can carry the phone, too — as a second path.** Direct access stays the default. For a
 desktop on a team, the user may let the team's own server relay a paired phone's connection when it is away from the
 desktop's network (`phone-relay`): the server splices the phone's TLS to the desktop's listener without reading it,
@@ -805,8 +812,8 @@ session 脈絡裡送出的，彙整成一份跨數十天、跨數十個專案的
     interfaces); a paired device has the user's power over agents — it can type into sessions — and nothing
     else (no files outside OpenSpec reads, no settings, no credentials). Devices pin a self-signed certificate
     and hold their own revocable credential, stored only as a hash. It opens no connection for an event; with the relay
-    on (`phone-relay`), it dials only its own team server, only when a paired phone asks, and that server passes the
-    phone's TLS to the listener without reading it. Pairing is direct only.
+    on (`phone-relay`), it dials only a server of its own team — the one through which a paired phone asks, only when
+    it asks — and that server passes the phone's TLS to the listener without reading it. Pairing is direct only.
 - **效能**：大目錄樹 lazy load；大檔案 Monaco 上限保護。
 
 ---

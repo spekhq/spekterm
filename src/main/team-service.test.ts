@@ -203,6 +203,7 @@ test('an abandoned connection’s late close does not disturb the next one', asy
     return Promise.resolve({
       hello: async () => ({ ok: true, r: { operations: ['team.members'] } }),
       markAuthenticated: () => {},
+      deliverQueued: () => {},
       request: async () => ({ ok: true, r: { members: [] } }),
       terminate: () => {},
     } as never)
@@ -215,15 +216,19 @@ test('an abandoned connection’s late close does not disturb the next one', asy
     testing: { open: fake as never, baseDelayMs: 20, random: () => 0.5 },
   })
   service.start()
-  await until(() => service.snapshot().status === 'connected')
-  service.resume()
-  await until(() => opened.length === 2 && service.snapshot().status === 'connected')
-  opened[0].onEnd({ kind: 'closed', code: 1006 })
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  assert.equal(service.snapshot().status, 'connected')
-  assert.equal(opened.length, 2, 'no third connection')
-  service.dispose()
-  await r.server.close()
+  try {
+    await until(() => service.snapshot().status === 'connected')
+    service.resume()
+    await until(() => opened.length === 2 && service.snapshot().status === 'connected')
+    opened[0].onEnd({ kind: 'closed', code: 1006 })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.equal(service.snapshot().status, 'connected')
+    assert.equal(opened.length, 2, 'no third connection')
+  } finally {
+    // Also when red: a running service and an open server would keep the file from ending (the control group's run).
+    service.dispose()
+    await r.server.close()
+  }
 })
 
 test('a failure right after hello does not reconnect in a tight loop', async () => {

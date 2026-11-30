@@ -104,12 +104,18 @@ is written only by the user's join (`team-membership`). It SHALL therefore alway
 which satisfies the second rule for every value. No handoff, inbox delivery, agent outbox file or message from the
 server SHALL change it.
 
+**A team's secondaries** (`team-servers`) are further destinations of the same device secret. Their addresses and
+pins SHALL be written only from the `servers` field of the answer of the server the user joined (the primary) to
+the device's own `join` or `hello`, by one store method called only from the team service; no handoff, inbox
+delivery, agent outbox file, event, or a secondary's own answer SHALL add or change one. Every secondary SHALL be
+shown in the team's settings, so every destination of the secret is visible.
+
 **A relay grant (`phone-relay`) belongs to the phone it was made for.** Its secret is issued by the team server for
 that phone to present, so it SHALL be sent only to that phone, inside the remote access listener's authenticated
 connection of that phone (the `hello` answer and `relay.changed`), and never to another device, the renderer, a log
-or any other destination. The device secret SHALL go to the team server in `relay.accept` on a relay leg, as in
-`hello`, and only to the server of the stored membership. The address and pin given to the phone with a grant SHALL be
-the membership's own, never a value from an event or another input.
+or any other destination. The device secret SHALL go to a team server in `relay.accept` on a relay leg, as in
+`hello`, and only to the stored address of the server that announced the tunnel. The address and pin given to the
+phone with a grant SHALL be the issuing server's as stored, never a value from an event or another input.
 
 #### Scenario: 端點非預設值時使用者看得到
 
@@ -145,9 +151,15 @@ the membership's own, never a value from an event or another input.
 
 #### Scenario: The relay leg sends the device secret only to the membership's server
 
-- **WHEN** a tunnel is accepted
-- **THEN** `relay.accept` with the device secret is sent on a connection to the stored membership's server address,
-  after its certificate was checked, and to no other host
+- **WHEN** a tunnel announced by one of the team's servers is accepted
+- **THEN** `relay.accept` with the device secret is sent on a connection to that server's stored address, after its
+  certificate was checked, and to no other host
+
+#### Scenario: Only the primary's answer writes a secondary
+
+- **WHEN** a secondary's `hello` answer, an agent's outbox file and a teammate's handoff each name an address in a
+  `servers` field
+- **THEN** the stored secondaries are unchanged and no `hello` is sent to those addresses
 
 ### Requirement: 機密不出現在診斷輸出
 

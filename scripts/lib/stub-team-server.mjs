@@ -22,6 +22,12 @@
  * changes a record (a new `seq`) and pushes it; `addRecord(record)` stores one sent from another device;
  * `closeAll(code)` closes every connection with a code (1011). `handoff.update` is recorded in `updates` and answered
  * `{ status }`, or by `state.respond`.
+ *
+ * More than one server (`team-server-failover`): `state.teamId` adds `team.id` to the `join` / `hello` answers and
+ * `state.servers` adds `servers` — both absent by default, which is spekterm-server 0.4.0's shape. A secondary is a
+ * second instance with the same `teamId` and no `servers`. `state.helloEvents` are sent right after a `hello` answer in
+ * the same write (the socket corked around both), as the real server offers a waiting handoff at once. `cert` lets a
+ * restarted instance keep the certificate (and so the pin) of the one before.
  */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -79,11 +85,17 @@ function defaultState() {
     /** The relay's grants for this device (`phone-relay`): id → name. Answered only when listed in `operations`. */
     grants: new Map(),
     nextGrant: 1,
+    /** `team.id` of the answers (spekterm-server 0.5.0); undefined: absent, as 0.4.0. */
+    teamId: undefined,
+    /** `servers` of the answers (a primary with secondaries); undefined: absent. */
+    servers: undefined,
+    /** Events written together with the next `hello` answers, in one write. */
+    helloEvents: [],
   }
 }
 
-export async function startStubTeamServer({ port }) {
-  const cert = makeCert()
+export async function startStubTeamServer({ port, cert: given }) {
+  const cert = given ?? makeCert()
   const state = defaultState()
   const connections = { tcp: 0 }
   const tlsBytes = []
@@ -119,9 +131,10 @@ export async function startStubTeamServer({ port }) {
       protocol: 1,
       server: { name: 'spekterm-server', version: 'stub' },
       operations: state.operations,
-      team: { name: state.team },
+      team: { name: state.team, ...(state.teamId !== undefined ? { id: state.teamId } : {}) },
       member,
       device: { id: 'd_stub', name: state.deviceName },
+      ...(state.servers !== undefined ? { servers: state.servers } : {}),
     }
     switch (m) {
       case 'invite.inspect':
@@ -228,6 +241,15 @@ export async function startStubTeamServer({ port }) {
         held.push({ socket, id: frame.id })
         return
       }
+      if (frame.m === 'hello' && reply.ok && state.helloEvents.length > 0) {
+        // The answer and the events in one write, as spekterm-server does (`team-server-failover`, design D3).
+        const raw = socket._socket
+        raw.cork()
+        socket.send(JSON.stringify({ t: 'res', id: frame.id, ...reply }))
+        for (const event of state.helloEvents.splice(0)) socket.send(JSON.stringify({ t: 'evt', ...event }))
+        process.nextTick(() => raw.uncork())
+        return
+      }
       socket.send(JSON.stringify({ t: 'res', id: frame.id, ...reply }))
     })
   })
@@ -239,6 +261,7 @@ export async function startStubTeamServer({ port }) {
 
   return {
     address,
+    cert,
     fingerprint: cert.fingerprint,
     state,
     connections,

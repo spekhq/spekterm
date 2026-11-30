@@ -56,6 +56,8 @@ export interface QueuedReport {
 
 export interface ReportStamp extends MembershipStamp {
   deviceId: string
+  /** The secondary that offered the handoff (`team-servers`): reports go only there. Absent: the primary. */
+  via?: string
 }
 
 export interface ReturnEntry {
@@ -89,7 +91,9 @@ export interface ReturnTeamPort {
   membership(): MembershipStamp | null
   deviceId(): string | null
   connected(): boolean
-  request(m: string, p: Record<string, unknown>): Promise<Answer>
+  /** Whether that server's connection is authenticated (`team-servers`). */
+  linkUp(server: string): boolean
+  requestOn(server: string, m: string, p: Record<string, unknown>): Promise<Answer>
 }
 
 export interface TeammateReturnDeps {
@@ -254,42 +258,68 @@ export class TeammateReturn {
     await new Promise((resolve) => setImmediate(resolve))
   }
 
+  /** The address of the server an entry reports to: its `via`, or the membership's primary. */
+  #server(entry: ReturnEntry): string | null {
+    return entry.stamp.via ?? this.#deps.team.membership()?.server ?? null
+  }
+
   async #drain(): Promise<void> {
+    // Servers down, or whose connection ended during this pass: their entries wait (design D8 — reports go only to
+    // the server that offered the handoff, never to another).
+    const skip = new Set<string>()
     for (;;) {
-      if (!this.#deps.team.connected()) return
       const membership = this.#deps.team.membership()
       const deviceId = this.#deps.team.deviceId()
       const now = this.#now()
-      const entry = this.#entries.find(
-        (e) =>
-          e.queue.length > 0 &&
-          !e.stopped &&
-          !e.final &&
-          sameStamp(e.stamp, membership, deviceId) &&
-          !(e.retryAt !== undefined && e.retryAt > now),
-      )
-      if (!entry) return
+      let entry: ReturnEntry | undefined
+      let server: string | null = null
+      for (const e of this.#entries) {
+        if (e.queue.length === 0 || e.stopped || e.final || !sameStamp(e.stamp, membership, deviceId)) continue
+        if (e.retryAt !== undefined && e.retryAt > now) continue
+        const address = this.#server(e)
+        if (!address || skip.has(address)) continue
+        if (!this.#deps.team.linkUp(address)) {
+          skip.add(address)
+          continue
+        }
+        entry = e
+        server = address
+        break
+      }
+      if (!entry || !server) return
       const head = entry.queue[0]
       // `attempted` before the request reaches the socket.
       const marked: ReturnEntry = { ...entry, queue: [{ ...head, attempted: true }, ...entry.queue.slice(1)] }
       this.#replace(entry, marked)
       let answer: Answer
       try {
-        answer = await this.#deps.team.request('handoff.update', {
+        answer = await this.#deps.team.requestOn(server, 'handoff.update', {
           id: entry.handoffId,
           status: head.status,
           ...(head.text !== undefined && head.status !== 'taken' ? { payload: { enc: 'none', text: head.text } } : {}),
         })
       } catch {
-        // The connection ended (a timeout ends it too): the same report goes again on the next `connected`.
-        return
+        // The connection ended (a timeout ends it too): the same report goes again when that server is back.
+        skip.add(server)
+        continue
       }
-      if (!(await this.#apply(entry.handoffId, answer))) return
+      if (!(await this.#apply(entry.handoffId, answer, server))) skip.add(server)
+    }
+  }
+
+  /**
+   * A secondary unlisted for 30 days (design D14): its waiting reports stop with the not-sent trace and
+   * notification, as any stop that drops reports.
+   */
+  settleServer(server: string): void {
+    for (const entry of [...this.#entries]) {
+      if (entry.stamp.via !== server || entry.stopped || entry.final) continue
+      this.#stop(entry, 'SERVER_UNLISTED', entry.queue.length)
     }
   }
 
   /** The answer table of D8. `false`: stop sending for now. */
-  async #apply(handoffId: string, answer: Answer): Promise<boolean> {
+  async #apply(handoffId: string, answer: Answer, server: string): Promise<boolean> {
     const entry = this.#entries.find((e) => e.handoffId === handoffId)
     if (!entry || entry.queue.length === 0) return true
     const head = entry.queue[0]
@@ -313,12 +343,12 @@ export class TeammateReturn {
       this.#replace(entry, { ...entry, queue: [{ ...head, reacked: true }, ...entry.queue.slice(1)] })
       let ack: Answer
       try {
-        ack = await this.#deps.team.request('handoff.received', { id: handoffId })
+        ack = await this.#deps.team.requestOn(server, 'handoff.received', { id: handoffId })
       } catch {
         return false
       }
       if (ack.ok) return true
-      return this.#apply(handoffId, ack)
+      return this.#apply(handoffId, ack, server)
     }
     if (STOP_CODES.has(code)) {
       this.#stop(entry, code, entry.queue.length)
@@ -453,12 +483,13 @@ export function parseReturn(text: string): ReturnEntry[] | null {
     const e = value as Record<string, unknown>
     const s = e.stamp as Record<string, unknown> | undefined
     if (!s || !str(s.server) || !str(s.memberId) || !str(s.deviceId)) continue
+    const via = str(s.via) && s.via !== '' ? s.via : undefined
     if (!str(e.handoffId) || !str(e.title) || !str(e.senderName) || typeof e.touchedAt !== 'number' || !Array.isArray(e.queue)) continue
     const queue = e.queue.map(readReport).filter((r): r is QueuedReport => r !== null)
     const last = readReport(e.last)
     const stopped = e.stopped as Record<string, unknown> | undefined
     out.push({
-      stamp: { server: s.server, memberId: s.memberId, deviceId: s.deviceId },
+      stamp: { server: s.server, memberId: s.memberId, deviceId: s.deviceId, ...(via ? { via } : {}) },
       handoffId: e.handoffId,
       ...(str(e.sessionId) ? { sessionId: e.sessionId } : {}),
       title: e.title,
@@ -483,7 +514,7 @@ export function parseReturn(text: string): ReturnEntry[] | null {
 export function declineTeammate(input: {
   returns: Pick<TeammateReturn, 'queue'>
   handoffId: string | null
-  reportable: { membership: MembershipStamp; deviceId: string } | null
+  reportable: { membership: MembershipStamp; deviceId: string; via?: string } | null
   reason: unknown
   title: string
   senderName: string
@@ -494,7 +525,11 @@ export function declineTeammate(input: {
   const queued = input.returns.queue(
     input.handoffId,
     { status: 'declined', ...(text !== '' ? { text } : {}) },
-    { stamp: { ...input.reportable.membership, deviceId: input.reportable.deviceId }, title: input.title, senderName: input.senderName },
+    {
+      stamp: { ...input.reportable.membership, deviceId: input.reportable.deviceId, ...(input.reportable.via ? { via: input.reportable.via } : {}) },
+      title: input.title,
+      senderName: input.senderName,
+    },
   )
   return queued === 'queued' ? { ok: true } : { ok: false, reason: 'stopped' }
 }

@@ -28,6 +28,16 @@ import type { MembershipStamp } from './teammate-outbox'
  * The event's `from` is the sender as the server knows them, verified by its credential. It becomes the item's
  * origin and actor; nothing in the text is parsed for it. The adapter `teammate` is what makes an item a teammate's:
  * a file in the shared drop point can declare the same origin kind.
+ *
+ * ## More than one server (`team-server-failover`, design D8)
+ *
+ * An entry records the server that offered it (`via`, absent for the primary) and is acknowledged and reported only
+ * there. Offers with the same sender and `clientId` are **one handoff** (a group): each is stored hidden and
+ * acknowledged on its own server, and **an offer is shown only while no other offer of its group is acknowledged
+ * `{}` or shown** — so the first acknowledged is the one shown, and the rest become `duplicate` (hidden, never
+ * reported on). "First stored wins" would hide the handoff for a whole outage: the primary's copy stored with its
+ * acknowledgement hanging when the primary died, the resend through the secondary then hidden. The sender id and
+ * `clientId` are kept in every state, so a copy arriving after the first was shown is still recognised.
  */
 
 export const INCOMING_FILE_VERSION = 1
@@ -56,12 +66,19 @@ const SERVER_ID = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/
 /** The protocol's handle rule (§5 `join`): 1–32 of `[a-z0-9-]`, starting with a letter or digit. */
 const HANDLE = /^[a-z0-9][a-z0-9-]{0,31}$/
 
-export type IncomingState = 'stored' | 'acked' | 'shown' | 'gone'
+export type IncomingState = 'stored' | 'acked' | 'shown' | 'gone' | 'duplicate'
 
 export interface IncomingEntry {
   id: string
   state: IncomingState
   membership: MembershipStamp
+  /** The secondary that offered it (`team-servers`); absent for the primary. */
+  via?: string
+  /** The sender's id and `clientId`, kept in every state: what makes two offers one handoff (design D8). */
+  senderId?: string
+  clientId?: string
+  /** The offering server listed `handoff.update` when the acknowledgement was answered (design D8). */
+  updatable?: true
   expiresAt: number
   /** The content, while it may still enter the inbox (`stored`, `acked`). */
   from?: { id: string; handle: string; displayName: string }
@@ -81,6 +98,8 @@ export interface IncomingEntry {
 /** A `handoff.incoming` event, as read. */
 interface Offer {
   id: string
+  /** The sender's id for the handoff (spekterm-server 0.5.0 and later). */
+  clientId?: string
   from: { id: string; handle: string; displayName: string }
   title: string
   body: string
@@ -95,9 +114,13 @@ export interface InboxTeamPort {
   teamName(): string
   operations(): string[]
   connected(): boolean
-  request(m: string, p: Record<string, unknown>): Promise<Answer>
   /** This device's id; absent in tests that do not report. */
   deviceId?(): string | null
+  /** Whether that server's connection is authenticated and offers `m` (`team-servers`). */
+  available(server: string, m: string): boolean
+  /** Whether that server's connection is authenticated (its operations known). */
+  linkUp(server: string): boolean
+  requestOn(server: string, m: string, p: Record<string, unknown>): Promise<Answer>
 }
 
 export interface TeammateInboxDeps {
@@ -148,6 +171,7 @@ export function readOffer(data: unknown): { offer: Offer } | { unreadable: strin
   return {
     offer: {
       id: rawId,
+      ...(typeof d.clientId === 'string' && SERVER_ID.test(d.clientId) ? { clientId: d.clientId } : {}),
       from: { id: from.id, handle: from.handle, displayName: from.displayName },
       title: payload.title,
       body: payload.body,
@@ -161,11 +185,26 @@ function sameStamp(a: MembershipStamp, b: MembershipStamp | null): boolean {
   return b !== null && a.server === b.server && a.memberId === b.memberId
 }
 
+/** The entry's server key: `""` for the primary. */
+function viaOf(entry: { via?: string }): string {
+  return entry.via ?? ''
+}
+
+/** Two entries are one handoff: the same sender and `clientId` (design D8). */
+function sameGroup(a: IncomingEntry, b: { senderId?: string; clientId?: string }): boolean {
+  return a.clientId !== undefined && a.senderId !== undefined && a.clientId === b.clientId && a.senderId === b.senderId
+}
+
+/** An offer of the group is acknowledged `{}` or shown: no other may be shown. */
+function taken(entry: IncomingEntry): boolean {
+  return entry.state === 'acked' || entry.state === 'shown'
+}
+
 export class TeammateInbox {
   readonly #deps: TeammateInboxDeps
   #entries: IncomingEntry[] = []
-  /** Offers kept in memory while the inbox is full (rule 7), for the connection they came on. */
-  #memory = new Map<string, Offer>()
+  /** Offers kept in memory while the inbox is full (rule 7), for the connection they came on, keyed by server and id. */
+  #memory = new Map<string, { offer: Offer; via: string }>()
   #inflight = new Set<string>()
   #traced = new Set<string>()
   #timer: NodeJS.Timeout | null = null
@@ -212,19 +251,30 @@ export class TeammateInbox {
    * `{}`, under the current membership, by this device, and the server offers `handoff.update`. A handoff shown
    * without an answered acknowledgement (`HANDOFF_UNKNOWN`, no `handoff.received`, a discarded credential) is not.
    */
-  reportable(handoffId: string): { membership: MembershipStamp; deviceId: string } | null {
-    const entry = this.#entries.find((e) => e.id === handoffId)
-    if (!entry?.answered || (entry.state !== 'acked' && entry.state !== 'shown')) return null
+  reportable(handoffId: string): { membership: MembershipStamp; deviceId: string; via?: string } | null {
+    const entry = this.#entries.find((e) => e.id === handoffId && taken(e))
+    if (!entry?.answered) return null
     if (!sameStamp(entry.membership, this.#deps.team.membership())) return null
     if (entry.answered.deviceId !== (this.#deps.team.deviceId?.() ?? null)) return null
-    if (!this.#deps.team.operations().includes('handoff.update')) return null
-    return { membership: { ...entry.membership }, deviceId: entry.answered.deviceId }
+    // Recorded when the acknowledgement was answered (design D8): a secondary's operations live in memory only, so
+    // after a restart or while it is down they could not be read. An entry from before that record: the stored list.
+    if (!(entry.updatable === true || (entry.updatable === undefined && this.#deps.team.operations().includes('handoff.update')))) return null
+    return { membership: { ...entry.membership }, deviceId: entry.answered.deviceId, ...(entry.via ? { via: entry.via } : {}) }
+  }
+
+  /** The address of a server key. */
+  #address(via: string): string | null {
+    return via === '' ? (this.#deps.team.membership()?.server ?? null) : via
+  }
+
+  #key(server: string | undefined): string {
+    return server === undefined || server === this.#deps.team.membership()?.server ? '' : server
   }
 
   // ---- Events ----
 
-  /** `handoff.incoming`. */
-  incoming(data: unknown): void {
+  /** `handoff.incoming`, from the server that sent it (absent: the primary). */
+  incoming(data: unknown, server?: string): void {
     const read = readOffer(data)
     if (!read) return
     if ('unreadable' in read) {
@@ -236,40 +286,73 @@ export class TeammateInbox {
       return
     }
     const offer = read.offer
+    const via = this.#key(server)
     void this.#run(async () => {
-      const known = this.#entries.find((entry) => entry.id === offer.id)
+      const known = this.#entries.find((entry) => entry.id === offer.id && viaOf(entry) === via)
       if (known) {
         // Rule 2: acknowledge again, show nothing.
-        this.#acknowledge(offer.id)
+        this.#acknowledge(known)
+        return
+      }
+      const sameId = this.#entries.find((entry) => entry.id === offer.id)
+      if (sameId && !sameGroup(sameId, { senderId: offer.from.id, clientId: offer.clientId })) {
+        // Another server's handoff under the same id (ids are 128 random bits per server: not in practice). Its inbox
+        // id would collide, so it is not taken — the server keeps it for the member's other device.
+        const key = teammateIntakeId(offer.id) ?? 'teammate:(unreadable)'
+        if (!this.#traced.has(key)) {
+          this.#traced.add(key)
+          this.#deps.unreadable(key)
+        }
         return
       }
       if (!this.#deps.hasRoom()) {
         // Rule 7: kept in memory only, not stored and not acknowledged.
-        this.#memory.set(offer.id, offer)
+        this.#memory.set(`${via}\u0000${offer.id}`, { offer, via })
         return
       }
-      await this.#store(offer)
+      await this.#store(offer, via)
     })
   }
 
-  /** The connection is (back) up: rule 3 and rule 5 (no `handoff.received`), then what memory and the store hold. */
-  connected(): void {
+  /**
+   * A server's connection is (back) up (absent: the primary): rule 3 and rule 5 (no `handoff.received`) for the
+   * entries that server offered, then what memory and the store hold.
+   */
+  connected(server?: string): void {
+    const via = this.#key(server)
     void this.#run(() => {
       const current = this.#deps.team.membership()
-      const canAcknowledge = this.#deps.team.operations().includes('handoff.received')
-      const mine = (entry: IncomingEntry): boolean => entry.state === 'stored' && sameStamp(entry.membership, current)
-      if (canAcknowledge) {
-        for (const entry of this.#entries) if (mine(entry)) this.#acknowledge(entry.id)
+      const address = this.#address(via)
+      if (!address) return
+      const mine = (entry: IncomingEntry): boolean => entry.state === 'stored' && viaOf(entry) === via && sameStamp(entry.membership, current)
+      if (this.#deps.team.available(address, 'handoff.received')) {
+        for (const entry of this.#entries) if (mine(entry)) this.#acknowledge(entry)
         return
       }
-      if (this.#entries.some(mine)) this.#save(this.#entries.map((entry) => (mine(entry) ? { ...entry, state: 'acked' as const } : entry)))
+      if (!this.#deps.team.linkUp(address)) return
+      // Rule 5: that server no longer offers the acknowledgement — one per group is shown.
+      for (const entry of this.#entries.filter(mine)) this.#showOrDuplicate(entry)
     })
     void this.tick()
   }
 
-  /** The connection ended: offers kept in memory are dropped; the server offers them again. */
-  disconnected(): void {
-    this.#memory.clear()
+  /** A server's connection ended (absent: every one): offers kept in memory for it are dropped; it offers them again. */
+  disconnected(server?: string): void {
+    if (server === undefined) {
+      this.#memory.clear()
+      return
+    }
+    const via = this.#key(server)
+    for (const [key, held] of this.#memory) if (held.via === via) this.#memory.delete(key)
+  }
+
+  /**
+   * A secondary unlisted for 30 days (design D14): its entries whose acknowledgement was never answered are shown,
+   * marked as possibly delivered elsewhere — one per group, as at a discard.
+   */
+  settleServer(server: string): Promise<void> {
+    const via = this.#key(server)
+    return this.#run(() => this.#showOrphans((entry) => entry.state === 'stored' && viaOf(entry) === via))
   }
 
   /**
@@ -290,9 +373,23 @@ export class TeammateInbox {
 
   #sweepOtherMembership(): void {
     const current = this.#deps.team.membership()
-    const orphan = (entry: IncomingEntry): boolean => entry.state === 'stored' && !sameStamp(entry.membership, current)
+    this.#showOrphans((entry) => entry.state === 'stored' && !sameStamp(entry.membership, current))
+  }
+
+  /**
+   * Rule 6 per group: the earliest stored orphan of a group none of whose offers is acknowledged `{}` or shown becomes
+   * `acked`, marked as possibly delivered elsewhere; every other orphan of its group becomes a duplicate.
+   */
+  #showOrphans(orphan: (entry: IncomingEntry) => boolean): void {
     if (!this.#entries.some(orphan)) return
-    this.#save(this.#entries.map((entry) => (orphan(entry) ? { ...entry, state: 'acked' as const, possiblyElsewhere: true as const } : entry)))
+    const next = [...this.#entries]
+    for (let i = 0; i < next.length; i++) {
+      const entry = next[i]
+      if (!orphan(entry)) continue
+      const groupTaken = next.some((other, j) => j !== i && sameGroup(other, entry) && taken(other))
+      next[i] = groupTaken ? this.#stripped(entry, 'duplicate') : { ...entry, state: 'acked', possiblyElsewhere: true }
+    }
+    this.#save(next)
   }
 
   /** Delivers every `acked` entry while the inbox has room, stores and acknowledges what memory holds, prunes. */
@@ -302,12 +399,12 @@ export class TeammateInbox {
         if (!this.#deps.hasRoom()) break
         await this.#deliver(entry)
       }
-      if (this.#deps.team.connected()) {
-        for (const offer of [...this.#memory.values()]) {
-          if (!this.#deps.hasRoom()) break
-          this.#memory.delete(offer.id)
-          if (!this.#entries.some((entry) => entry.id === offer.id)) await this.#store(offer)
-        }
+      for (const [key, { offer, via }] of [...this.#memory]) {
+        if (!this.#deps.hasRoom()) break
+        const address = this.#address(via)
+        if (!address || !this.#deps.team.linkUp(address)) continue
+        this.#memory.delete(key)
+        if (!this.#entries.some((entry) => entry.id === offer.id && viaOf(entry) === via)) await this.#store(offer, via)
       }
       this.#prune()
     })
@@ -315,14 +412,18 @@ export class TeammateInbox {
 
   // ---- Steps ----
 
-  /** Rule 1: written first (the file, then memory), then acknowledged. */
-  async #store(offer: Offer): Promise<void> {
+  /** Rule 1: written first (the file, then memory), then acknowledged on the server that offered it. */
+  async #store(offer: Offer, via: string): Promise<void> {
     const membership = this.#deps.team.membership()
-    if (!membership) return
+    const address = this.#address(via)
+    if (!membership || !address) return
     const entry: IncomingEntry = {
       id: offer.id,
       state: 'stored',
       membership: { ...membership },
+      ...(via !== '' ? { via } : {}),
+      senderId: offer.from.id,
+      ...(offer.clientId ? { clientId: offer.clientId } : {}),
       expiresAt: offer.expiresAt,
       from: offer.from,
       team: this.#deps.team.teamName(),
@@ -331,36 +432,48 @@ export class TeammateInbox {
       sentAt: offer.sentAt,
     }
     this.#save([...this.#entries, entry])
-    if (this.#deps.team.operations().includes('handoff.received')) {
-      this.#acknowledge(offer.id)
+    if (this.#deps.team.available(address, 'handoff.received')) {
+      this.#acknowledge(entry)
       return
     }
-    // Rule 5: a server that does not offer the acknowledgement leaves spekterm's copy the only one.
-    await this.#deliver(this.#acked(entry))
+    // Not connected now: acknowledged after reconnecting (rule 3).
+    if (!this.#deps.team.linkUp(address)) return
+    // Rule 5: a server that does not offer the acknowledgement leaves spekterm's copy the only one (one per group).
+    await this.#showOrDuplicate(entry)
   }
 
-  /** At most one acknowledgement per handoff in flight. Its answer is applied through the queue. */
-  #acknowledge(id: string): void {
-    if (this.#inflight.has(id)) return
-    if (!this.#deps.team.connected() || !this.#deps.team.operations().includes('handoff.received')) return
-    this.#inflight.add(id)
+  /** At most one acknowledgement per handoff in flight, on its own server. Its answer is applied through the queue. */
+  #acknowledge(entry: IncomingEntry): void {
+    const via = viaOf(entry)
+    const address = this.#address(via)
+    const key = `${via}\u0000${entry.id}`
+    if (!address || this.#inflight.has(key)) return
+    if (!this.#deps.team.available(address, 'handoff.received')) return
+    this.#inflight.add(key)
+    const id = entry.id
+    const updatable = this.#deps.team.available(address, 'handoff.update')
     void this.#deps.team
-      .request('handoff.received', { id })
+      .requestOn(address, 'handoff.received', { id })
       .then(
-        (answer) => this.#run(() => this.#answered(id, answer)),
+        (answer) => this.#run(() => this.#answered(id, via, answer, updatable)),
         () => undefined, // the connection ended: acknowledged again after reconnecting (rule 3)
       )
-      .finally(() => this.#inflight.delete(id))
+      .finally(() => this.#inflight.delete(key))
   }
 
-  async #answered(id: string, answer: Answer): Promise<void> {
-    const entry = this.#entries.find((e) => e.id === id)
+  async #answered(id: string, via: string, answer: Answer, updatable: boolean): Promise<void> {
+    const entry = this.#entries.find((e) => e.id === id && viaOf(e) === via)
     if (!entry) return
     if (answer.ok) {
       // `{}` for an entry not waiting for one changes nothing.
       if (entry.state !== 'stored') return
+      if (this.#groupTaken(entry)) {
+        // Another offer of this handoff was acknowledged or shown first: this one stays hidden (design D8).
+        this.#strip(entry, 'duplicate')
+        return
+      }
       const deviceId = this.#deps.team.deviceId?.() ?? null
-      const acked = this.#acked(entry, deviceId ? { at: this.#now(), deviceId } : undefined)
+      const acked = this.#acked(entry, deviceId ? { at: this.#now(), deviceId } : undefined, updatable)
       if (this.#deps.hasRoom()) await this.#deliver(acked)
       return
     }
@@ -371,11 +484,8 @@ export class TeammateInbox {
         if (entry.state === 'stored') this.#strip(entry, 'gone')
         return
       case 'HANDOFF_UNKNOWN':
-        // Rule 5: spekterm's copy is the only one left.
-        if (entry.state === 'stored') {
-          const acked = this.#acked(entry)
-          if (this.#deps.hasRoom()) await this.#deliver(acked)
-        }
+        // Rule 5: spekterm's copy is the only one left — unless another offer of the handoff is already taken.
+        if (entry.state === 'stored') await this.#showOrDuplicate(entry)
         return
       default:
         // Left stored: acknowledged again at the next connection.
@@ -383,8 +493,22 @@ export class TeammateInbox {
     }
   }
 
-  #acked(entry: IncomingEntry, answered?: IncomingEntry['answered']): IncomingEntry {
-    const acked: IncomingEntry = { ...entry, state: 'acked', ...(answered ? { answered } : {}) }
+  #groupTaken(entry: IncomingEntry): boolean {
+    return this.#entries.some((other) => other !== entry && sameGroup(other, entry) && taken(other))
+  }
+
+  /** Rule 5 per group: shown, unless another offer of the handoff is taken — then a duplicate. */
+  async #showOrDuplicate(entry: IncomingEntry): Promise<void> {
+    if (this.#groupTaken(entry)) {
+      this.#strip(entry, 'duplicate')
+      return
+    }
+    const acked = this.#acked(entry)
+    if (this.#deps.hasRoom()) await this.#deliver(acked)
+  }
+
+  #acked(entry: IncomingEntry, answered?: IncomingEntry['answered'], updatable?: boolean): IncomingEntry {
+    const acked: IncomingEntry = { ...entry, state: 'acked', ...(answered ? { answered } : {}), ...(answered && updatable ? { updatable: true as const } : {}) }
     this.#save(this.#entries.map((e) => (e === entry ? acked : e)))
     return acked
   }
@@ -416,23 +540,31 @@ export class TeammateInbox {
     if (outcome.code && isPermanentRejection({ code: outcome.code, notify: outcome.notify })) this.#strip(entry, 'shown')
   }
 
-  /** Keeps the id and state only. */
-  #strip(entry: IncomingEntry, state: 'shown' | 'gone'): void {
-    const kept: IncomingEntry = {
+  /** Keeps the id, state, server and group only (never the content). */
+  #strip(entry: IncomingEntry, state: 'shown' | 'gone' | 'duplicate'): void {
+    const kept = this.#stripped(entry, state)
+    this.#save(this.#entries.map((e) => (e === entry ? kept : e)))
+  }
+
+  #stripped(entry: IncomingEntry, state: 'shown' | 'gone' | 'duplicate'): IncomingEntry {
+    return {
       id: entry.id,
       state,
       membership: entry.membership,
+      ...(entry.via ? { via: entry.via } : {}),
+      ...(entry.senderId ? { senderId: entry.senderId } : {}),
+      ...(entry.clientId ? { clientId: entry.clientId } : {}),
       expiresAt: entry.expiresAt,
       ...(entry.answered && state === 'shown' ? { answered: entry.answered } : {}),
+      ...(entry.updatable && state === 'shown' ? { updatable: true as const } : {}),
     }
-    this.#save(this.#entries.map((e) => (e === entry ? kept : e)))
   }
 
   #prune(): void {
     const now = this.#now()
     const keepUntil = (e: IncomingEntry): number =>
       Math.max(e.expiresAt + PRUNE_AFTER_MS, e.answered ? e.answered.at + ANSWERED_KEEP_MS : 0)
-    const kept = this.#entries.filter((e) => !((e.state === 'shown' || e.state === 'gone') && now > keepUntil(e)))
+    const kept = this.#entries.filter((e) => !((e.state === 'shown' || e.state === 'gone' || e.state === 'duplicate') && now > keepUntil(e)))
     if (kept.length !== this.#entries.length) this.#save(kept)
   }
 
@@ -474,7 +606,7 @@ export class TeammateInbox {
   }
 }
 
-const STATES: ReadonlySet<string> = new Set(['stored', 'acked', 'shown', 'gone'])
+const STATES: ReadonlySet<string> = new Set(['stored', 'acked', 'shown', 'gone', 'duplicate'])
 
 function readAnswered(value: unknown): { answered: { at: number; deviceId: string } } | null {
   if (typeof value !== 'object' || value === null) return null
@@ -509,6 +641,10 @@ export function parseIncoming(text: string): IncomingEntry[] | null {
       id: e.id,
       state: e.state as IncomingState,
       membership: { server: m.server, memberId: m.memberId },
+      ...(typeof e.via === 'string' && e.via !== '' ? { via: e.via } : {}),
+      ...(typeof e.senderId === 'string' ? { senderId: e.senderId } : {}),
+      ...(typeof e.clientId === 'string' ? { clientId: e.clientId } : {}),
+      ...(e.updatable === true ? { updatable: true as const } : {}),
       expiresAt: e.expiresAt,
       ...(from ? { from } : {}),
       ...(typeof e.team === 'string' ? { team: normalizeAuthored(e.team) } : {}),

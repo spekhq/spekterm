@@ -169,3 +169,53 @@ system's trust store and cannot connect. In the documented Docker setup the cont
   again while the phone is away leaves it with no grant until its next direct connection — dogfooding with the Android
   app's debug relay-only switch showed exactly that (a new grant created, no tunnel asked for, until one direct
   connection). It is the design, not a fault; a phone that cannot use the relay should say why.
+
+## 11. More than one server (`team-server-failover`): what failed silently, or would have
+
+- **An event in the same read as the `hello` answer was dropped, and the server never offers it again.** spekterm-server
+  answers `hello` and, in the same tick, offers a waiting handoff (`delivery.onReady`). `ws` 8 dispatches both messages
+  synchronously, before `markAuthenticated()` runs, and `TeamConnection` forwarded events only once authenticated —
+  so the handoff stayed assigned to that connection, unseen, until it ended (protocol §11: a connection is never
+  offered the same handoff twice). Measured in review with a corked stand-in: 3/3 dropped. This was true with one
+  server too; a secondary's first `hello`, with the most waiting, makes it bite. Events are now held and delivered by
+  `deliverQueued()` **after** the link adopted the answer — not inside `markAuthenticated()`, which runs before the
+  operations and status are set (a queued `relay.incoming` would meet a stale `RELAY_DISABLED` flag). The stand-ins
+  can write an answer and events in one write (`events` in `team-server.testkit.ts`, `helloEvents` in the probe stub);
+  pushing events afterwards cannot show the loss.
+- **`DEVICE_NOT_SYNCED` would have been a sticky stop.** Unknown codes map to `other` → `FAULT`; a desktop joined
+  minutes ago would have stopped on its first look at a secondary, and a primary restored from a backup would have
+  stopped the whole team. It is a retry now, on both roles.
+- **The team id cannot live under `team`.** `#adoptAuthAnswer` replaces `team` whole on every `hello`
+  (`updateMembership({ team: { name } })`): an id stored there would vanish at the next `hello` and every secondary
+  would be set aside as another team. It is `membership.teamId`, written only by `setServers`.
+- **A stripped inbox entry kept nothing to compare with.** `#strip` reduced a shown entry to its id and state, so a
+  copy of the same handoff arriving through a secondary a minute later (the usual order) could not be recognised. The
+  sender id and `clientId` are kept in every state now. And "the first stored copy is shown" was wrong in the case
+  this change exists for — the primary's copy stored with its acknowledgement hanging when the primary died would hide
+  the secondary's copy for the whole outage: the first copy **acknowledged** (or shown by rule 5/6) wins.
+- **"Not stored" from one server is not "not stored".** After a resend through a second server, the first may hold the
+  handoff. The old answer table cleared `attempted` on any `RATE_LIMITED` or refusal, which would have offered Discard,
+  marked the handoff refused for good, and lost `SEND_UNCERTAIN` at a discard. The item keeps, per server, whether it
+  answered "not stored" since its last request.
+- **The 60 s resend clock is in memory.** Counted from the attempt's time on disk, a restart would resend through
+  whichever secondary authenticated a moment before a healthy primary. Each link's `downSince` starts at start, wake
+  and Reconnect.
+- **An older spekterm discards a relay blob whose `v` is not 1**, and every grant with it. Version 2 is written only
+  while a secondary's grant is held, and `via` is never written for the primary: a single-server team's files keep
+  their form, so a downgrade there loses nothing. (A downgrade with secondaries is not supported.)
+- **A red control can hang a test file.** A test that asserts and only then disposes leaves a running service and an
+  open stand-in when it turns red, so `node --test` never ends and the control group times out instead of reporting
+  red. Tests that a control is expected to break dispose in `finally`.
+- **Two stand-ins numbering grants from `g_1`** made "a grant of the other server" the same id: a test of "refused on
+  the other server" passed the wrong way until the secondary got its own numbering.
+- **Against real servers** (spekterm-server 0.5.0 at its archive commit, `scripts/failover-live-check.ts`,
+  2026-11-30): a primary and a secondary linked; two members joined through the primary and each learned the
+  secondary (pin and team id stored); with the primary stopped both desktops read connected, a handoff went through
+  the secondary, was offered there with its `clientId`, acknowledged and taken there, and the sender's Sent list on the
+  secondary showed it taken; the secondary stayed preferred right after the primary came back and the primary was
+  preferred again after 30 s up; the phone got a grant from each server (the primary's first) and authenticated through
+  the secondary's `/relay` — 15/15. Two things the run taught: **the 30 s rule compares with a server that has itself
+  been up 30 s** (the first run checked it seconds after the secondary first connected, when the rule rightly picks
+  the first available — the primary); and **a primary down for half a minute is noticed back only at its link's next
+  attempt** (backoff 1 s doubling: 66 s after the stop in that run), which is the protocol's reconnect behavior, not a
+  failover delay — the secondary carried everything meanwhile.

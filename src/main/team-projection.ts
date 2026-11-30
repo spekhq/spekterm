@@ -26,6 +26,19 @@ export interface TeamView {
     members: { handle: string; displayName: string; you: boolean }[]
     membersFetchedAt?: number
   } | null
+  /**
+   * Every server of the team, the primary first (`team-servers`, design D11): address, role, whether pinned, state —
+   * never the team id or a pin's value.
+   */
+  servers?: {
+    address: string
+    role: 'primary' | 'secondary'
+    pinned: boolean
+    state: 'connected' | 'connecting' | 'reconnecting' | 'set-aside'
+    reason?: string
+    nextAt?: number
+    olderSide?: 'spekterm' | 'server'
+  }[]
   /** Reaching this desktop through the team server (`phone-relay`): counts and reasons only — no grant id or secret. */
   relay?: {
     on: boolean
@@ -33,6 +46,8 @@ export interface TeamView {
     blocked?: 'remote-off' | 'server'
     phones: { withGrant: number; paired: number }
     limitReached: boolean
+    /** The servers that refused a grant for the limit (`team-servers`). */
+    limitServers?: string[]
   }
 }
 
@@ -58,6 +73,19 @@ export function projectTeam(snapshot: TeamSnapshot, relay?: RelayView): TeamView
           ...(m.members ? { membersFetchedAt: m.members.fetchedAt } : {}),
         }
       : null,
+    ...(m && snapshot.servers
+      ? {
+          servers: snapshot.servers.map((s) => ({
+            address: s.address,
+            role: s.role,
+            pinned: s.pinned,
+            state: s.state,
+            ...(s.reason !== undefined ? { reason: s.reason } : {}),
+            ...(s.nextAt !== undefined ? { nextAt: s.nextAt } : {}),
+            ...(s.olderSide !== undefined ? { olderSide: s.olderSide } : {}),
+          })),
+        }
+      : {}),
     ...(m && relay
       ? {
           relay: {
@@ -66,6 +94,7 @@ export function projectTeam(snapshot: TeamSnapshot, relay?: RelayView): TeamView
             ...(relay.blocked ? { blocked: relay.blocked } : {}),
             phones: { withGrant: relay.phones.withGrant, paired: relay.phones.paired },
             limitReached: relay.limitReached,
+            ...(relay.limitServers ? { limitServers: [...relay.limitServers] } : {}),
           },
         }
       : {}),

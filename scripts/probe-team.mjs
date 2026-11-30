@@ -507,11 +507,12 @@ async function runTeammateSend(_mode, context) {
     const text = await pollFor({ read: () => rowText(app, 'Alex', 'review the migration'), settled: (t) => t.includes('Context line.'), timeoutMs: 15_000, label: 'the row' })
     check(results, 'the Outgoing row shows the recipient, the title and the whole body with its length', text.includes('@alex') && text.includes(SHOWN_BODY.slice(-40)) && text.includes(copy('intake.bodyLength', { count: SHOWN_BODY.length })), text.slice(0, 160))
 
+    // Cross-process: the request the server received against a paragraph of the row as the renderer drew it — read
+    // before Send, since a sent row leaves the tab as soon as the answer arrives (reading after raced it).
+    const paragraphs = await rowParagraphs(app, 'Alex', 'review the migration')
     await clickInRow(app, 'Alex', 'review the migration', 'intake.outgoing.send')
     await pollFor({ read: async () => stub.count('handoff.send'), settled: (n) => n === 1, timeoutMs: 15_000, label: 'sent' })
     const request = stub.sends[0]
-    // Cross-process: the request the server received against a paragraph of the row as the renderer drew it.
-    const paragraphs = await rowParagraphs(app, 'Alex', 'review the migration')
     check(results, 'the body sent equals, character for character, the body the Outgoing tab showed', paragraphs.includes(request.payload?.body) && request.payload.body === SHOWN_BODY, `${request.payload?.body?.length} vs ${SHOWN_BODY.length}`)
     check(results, 'the request carries the member handle and enc none', request.to === 'alex' && request.payload?.enc === 'none', JSON.stringify({ to: request.to, enc: request.payload?.enc }))
     const done = await awaitReceipt(profile, sid, 'a.json', (r) => r.status === 'sent', 'sent receipt')
@@ -1094,6 +1095,124 @@ async function runRelaySwitch(_mode, context) {
   })
 }
 
+// ---- More than one server (`team-server-failover`) ----
+
+const TEAM_ID = 'team_0123456789abcdef0123456789abcdef'
+const SECONDARY_PORT = STUB_PORTS.teamSecondary
+
+/** A primary that lists a secondary, both stand-ins of one team. */
+async function startTeamPair() {
+  const secondary = await startStubTeamServer({ port: SECONDARY_PORT })
+  secondary.state.teamId = TEAM_ID
+  const primary = await startStubTeamServer({ port: STUB_PORT })
+  primary.state.teamId = TEAM_ID
+  primary.state.servers = [
+    { url: primary.address, role: 'primary', fp: primary.fingerprint },
+    { url: secondary.address, role: 'secondary', fp: secondary.fingerprint },
+  ]
+  return { primary, secondary }
+}
+
+const serverStates = (view) => (view.servers ?? []).map((s) => `${s.role}:${s.state}`).join(',')
+
+async function runFailover(_mode, context) {
+  const { primary, secondary } = await startTeamPair()
+  const profile = mkTemp('spekterm-team-failover-')
+  try {
+    await withRig(
+      context,
+      async (app) => {
+        await joinMember(app, primary)
+        const both = await pollFor({
+          read: () => teamView(app),
+          settled: (v) => serverStates(v) === 'primary:connected,secondary:connected',
+          timeoutMs: 20_000,
+          label: 'both servers connected',
+        })
+        check(results, 'the secondary is learned from the primary and connected', serverStates(both) === 'primary:connected,secondary:connected', serverStates(both))
+        const text = await awaitText(app, secondary.address, 'the secondary is listed')
+        check(results, 'the Team section lists every server with its role', text.includes(primary.address) && text.includes(secondary.address) && text.includes(copy('team.servers.role.secondary')), text.slice(0, 300))
+
+        // A handoff the secondary writes together with its hello answer is received there.
+        secondary.state.helloEvents = [{ k: 'handoff.incoming', d: offer('h_with_hello', { clientId: 'c_with_hello' }) }]
+        for (const socket of secondary.openSockets()) socket.terminate()
+        const withHello = await pollFor({ read: () => inboxSnapshot(app), settled: (s) => Boolean(teammateItem(s, 'h_with_hello')), timeoutMs: 30_000, label: 'the hello handoff shown' })
+        check(results, 'a handoff written together with the hello answer reaches the inbox', Boolean(teammateItem(withHello, 'h_with_hello')), `acks on the secondary ${JSON.stringify(secondary.acks)}`)
+        check(results, 'it is acknowledged on the server that offered it', secondary.acks.includes('h_with_hello') && !primary.acks.includes('h_with_hello'), `primary ${JSON.stringify(primary.acks)}`)
+
+        // The primary stops: a confirmed handoff goes through the secondary.
+        await primary.close()
+        const down = await pollFor({ read: () => teamView(app), settled: (v) => (v.servers ?? [])[0]?.state !== 'connected', timeoutMs: 20_000, label: 'the primary down' })
+        check(results, 'with the primary down the team still reads connected', down.status === 'connected', `${down.status} ${serverStates(down)}`)
+        const sid = randomUUID()
+        writeDelivery(profile, sid, 'f.json', { to: 'alex', title: 'through the secondary', body: 'b' })
+        await awaitReceipt(profile, sid, 'f.json', (r) => r.status === 'awaiting-confirmation', 'awaiting')
+        await openOutgoing(app)
+        await clickInRow(app, 'Alex', 'through the secondary', 'intake.outgoing.send')
+        const sent = await awaitReceipt(profile, sid, 'f.json', (r) => r.status === 'sent', 'sent')
+        check(results, 'with the primary stopped, a confirmed handoff goes through the secondary', sent.status === 'sent' && secondary.sends.some((p) => p.payload?.title === 'through the secondary'), JSON.stringify(sent))
+      },
+      { profile, stub: primary },
+    )
+
+    // A restart with the primary still stopped connects to the stored secondary.
+    const app = await launch(profile)
+    context.app = app
+    try {
+      const after = await pollFor({
+        read: () => teamView(app),
+        settled: (v) => (v.servers ?? []).find((s) => s.role === 'secondary')?.state === 'connected',
+        timeoutMs: 30_000,
+        label: 'the secondary after a restart',
+      })
+      check(results, 'a restart with the primary stopped connects to the secondary', after.status === 'connected', serverStates(after))
+    } finally {
+      await app.close()
+      context.app = null
+    }
+  } finally {
+    await secondary.close()
+  }
+}
+
+async function runRefusingSecondary(_mode, context) {
+  const { primary, secondary } = await startTeamPair()
+  secondary.state.respond = (m) => (m === 'hello' ? { ok: false, e: { code: 'AUTH_FAILED', message: 'not configured' } } : undefined)
+  try {
+    await withRig(
+      context,
+      async (app, _stub, profile) => {
+        await joinMember(app, primary)
+        const view = await pollFor({
+          read: () => teamView(app),
+          settled: (v) => serverStates(v) === 'primary:connected,secondary:set-aside',
+          timeoutMs: 20_000,
+          label: 'the secondary set aside',
+        })
+        check(results, 'a refusing secondary is set aside and the membership stays', serverStates(view) === 'primary:connected,secondary:set-aside' && view.membership !== null && view.status === 'connected', `${serverStates(view)} ${view.status}`)
+        const text = await awaitText(app, copy('team.servers.stillWorks'), 'the set-aside line')
+        check(results, 'the section says why and that the team still works', text.includes(copy('team.servers.reason.REFUSED')), text.slice(0, 300))
+        const notes = await pollFor({ read: async () => notifications(profile), settled: (list) => list.length > 0, timeoutMs: 15_000, label: 'notified' })
+        check(results, 'the user is told once', notes.length === 1 && JSON.stringify(notes[0]).includes('localhost'), JSON.stringify(notes).slice(0, 200))
+        check(results, 'the secret is kept', readFileSync(join(profile, 'secrets.json'), 'utf8').includes(STUB_DEVICE_SECRET), '')
+      },
+      { stub: primary },
+    )
+  } finally {
+    await Promise.allSettled([primary.close(), secondary.close()])
+  }
+}
+
+async function runSingleOlderServer(_mode, context) {
+  // spekterm-server 0.4.0's shape: no `servers`, no `team.id` (the stub's default).
+  await withRig(context, async (app, stub) => {
+    await joinMember(app, stub)
+    const view = await awaitStatus(app, 'connected', 'connected')
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    check(results, 'an older server makes one connection and shows no server list', stub.openSockets().length === 1 && (view.servers ?? []).length === 1 && !(await sectionText(app)).includes(copy('team.servers.label')), `sockets ${stub.openSockets().length} servers ${(view.servers ?? []).length}`)
+  })
+}
+
 const SECTIONS = [
   { name: 'runOffAndInvalidLinks', run: runOffAndInvalidLinks },
   { name: 'runJoinMember', run: runJoinMember },
@@ -1113,6 +1232,9 @@ const SECTIONS = [
   { name: 'runReportBack', run: runReportBack },
   { name: 'runNoWayBack', run: runNoWayBack },
   { name: 'runRelaySwitch', run: runRelaySwitch },
+  { name: 'runFailover', run: runFailover },
+  { name: 'runRefusingSecondary', run: runRefusingSecondary },
+  { name: 'runSingleOlderServer', run: runSingleOlderServer },
 ]
 
 const outcome = await runSections({

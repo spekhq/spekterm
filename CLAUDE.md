@@ -144,7 +144,8 @@ OpenSpec 結構的側欄，讓使用者不必另外開 IDE 就能一邊駕駛 ag
   stored as hashes. **No push service, and no connection opened for an event**: the phone learns of attention
   events only over its own connection, and a short in-memory log replays what it missed. **The relay**
   (`phone-relay`, off by default, Settings → Team): for a desktop on a team, each paired phone gets a grant for the team
-  server, and when a phone asks, `team-connection.ts` dials **the membership's own server** (`/relay`) and hands the
+  server, and when a phone asks, `team-connection.ts` dials **the team server that offered the tunnel** (`/relay`, at its stored
+  address and pin; one grant per phone per server, handed to the phone as `relays`) and hands the
   byte stream to `remote-server.ts` as one more incoming connection — the phone's TLS still ends at the listener, the
   server only splices. A relayed connection authenticates only as its grant's phone (fixed when the tunnel is accepted,
   because the Android app unpairs on `AUTH_FAILED`), never pairs, and is throttled per grant. Grants live in
@@ -213,6 +214,15 @@ OpenSpec 結構的側欄，讓使用者不必另外開 IDE 就能一邊駕駛 ag
     secret is answered `AUTH_FAILED`. Discarding writes `team.json` first, then removes the secret.
   The server address is written only by `TeamStore.setMembership` ← `TeamService.joinTeam` ← the IPC join
   handler (`scripts/secret-scope.test.mjs`).
+  **More than one server** (`team-server-failover`): the desktop holds one `ServerLink` (`team-link.ts`) per server —
+  the one it joined (the primary) and each secondary the primary lists — each with its own generation and backoff.
+  The secondaries come **only from the primary's own answer**, through `TeamStore.setServers` (the second guarded writer
+  of credential destinations); a secondary is used only while it names the primary's `teamId`. **Only the primary's
+  `AUTH_FAILED` or a 4004 from any server discards the credential**; a secondary's refusal sets that server aside
+  (`secondaryOutcome`), and `DEVICE_NOT_SYNCED` retries. Records that live on a secondary name it (`via`); **`via` is
+  never written for the primary**, so a single-server team's files keep their old form (the relay blob stays version
+  1). `TeamConnection` holds events that arrive before authentication and delivers them only on `deliverQueued()`,
+  after the link adopted the answer (`docs/lessons/team.md` §11).
   **Teammate handoffs** (`teammate-handoff`): an agent's `"to": "<handle>"` waits in the inbox's **Outgoing** tab
   until the user presses Send (`teammate-outbox.ts`; one serial queue, `attempted` on disk before the request, each
   item stamped with the membership it was read under); a teammate's offer is stored hidden, acknowledged, and only

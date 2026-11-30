@@ -294,10 +294,11 @@ test('relay: only the hello answer carries it, only to its device, per-connectio
   const r = await rig()
   try {
     await r.service.setEnabled(true)
-    const values = new Map<string, unknown>()
-    r.service.setRelayProvider((deviceId) => values.get(deviceId) ?? null)
+    const values = new Map<string, unknown[]>()
+    r.service.setRelayProvider((deviceId) => values.get(deviceId) ?? [])
     const a = await pairedClient(r)
     assert.equal(a.paired.response.r.relay, undefined, 'the pair answer never carries it')
+    assert.equal(a.paired.response.r.relays, undefined, 'nor the list')
     const credA = { deviceId: a.paired.response.r.deviceId, deviceSecret: a.paired.response.r.deviceSecret }
     a.paired.client.close()
     await a.paired.client.closed
@@ -309,29 +310,60 @@ test('relay: only the hello answer carries it, only to its device, per-connectio
     assert.equal(b.paired.client.eventsOf('relay.changed').length, 0, 'absent and null are the same none')
 
     const grant = { url: 'wss://team.example.com', grant: 'g_1', secret: 's_1' }
-    values.set(credA.deviceId, grant)
+    values.set(credA.deviceId, [grant])
     const helloA = await helloRemote(a.target, credA)
     assert.deepEqual(helloA.response.r.relay, grant, 'the hello answer carries it')
+    assert.deepEqual(helloA.response.r.relays, [grant], 'and the list')
     r.service.relayChanged(credA.deviceId)
     assert.equal(helloA.client.eventsOf('relay.changed').length, 0, 'the hello answer already told it')
 
     values.delete(credA.deviceId)
     r.service.relayChanged()
     const gone = await helloA.client.waitEvent('relay.changed', { timeoutMs: 2000 })
-    assert.deepEqual(gone?.d, { relay: null })
-    values.set(credA.deviceId, grant)
+    assert.deepEqual(gone?.d, { relay: null, relays: [] })
+    values.set(credA.deviceId, [grant])
     r.service.relayChanged()
     await new Promise((resolve) => setTimeout(resolve, 100))
     assert.deepEqual(
       helloA.client.eventsOf('relay.changed').map((e: { d: unknown }) => e.d),
-      [{ relay: null }, { relay: grant }],
+      [
+        { relay: null, relays: [] },
+        { relay: grant, relays: [grant] },
+      ],
       'a change and its undoing are both sent (control: a per-device baseline set only by events swallows one)',
     )
     assert.equal(b.paired.client.eventsOf('relay.changed').length, 0, 'another device is told nothing')
 
     const helloB = await helloRemote(b.target, credB)
     assert.equal(helloB.response.r.relay, undefined, 'no grant: no field')
+    assert.deepEqual(helloB.response.r.relays, [], 'and an empty list')
     for (const client of [helloA.client, helloB.client, b.paired.client]) client.close()
+  } finally {
+    await r.done()
+  }
+})
+
+test('relays: the grants in server order, relay the first; a secondary appearing is announced with both', async () => {
+  const r = await rig()
+  try {
+    await r.service.setEnabled(true)
+    const values = new Map<string, unknown[]>()
+    r.service.setRelayProvider((deviceId) => values.get(deviceId) ?? [])
+    const a = await pairedClient(r)
+    const cred = { deviceId: a.paired.response.r.deviceId, deviceSecret: a.paired.response.r.deviceSecret }
+    a.paired.client.close()
+    await a.paired.client.closed
+    const primary = { url: 'wss://a.example.com', grant: 'g_a', secret: 's_a' }
+    const secondary = { url: 'wss://b.example.com', grant: 'g_b', secret: 's_b' }
+    values.set(cred.deviceId, [secondary])
+    const hello = await helloRemote(a.target, cred)
+    assert.deepEqual(hello.response.r.relays, [secondary])
+    assert.deepEqual(hello.response.r.relay, secondary, 'only a secondary grant: relay is it')
+    values.set(cred.deviceId, [primary, secondary])
+    r.service.relayChanged(cred.deviceId)
+    const changed = await hello.client.waitEvent('relay.changed', { timeoutMs: 2000 })
+    assert.deepEqual(changed?.d, { relay: primary, relays: [primary, secondary] })
+    hello.client.close()
   } finally {
     await r.done()
   }

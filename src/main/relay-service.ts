@@ -1,4 +1,4 @@
-import { type GrantBinding, RelayGrants, type RelayValue } from './relay-grants'
+import { type GrantBinding, type GrantServer, type GrantView, RelayGrants, type RelayValue } from './relay-grants'
 import type { RelayedStream } from './remote-server'
 import type { SecretStore } from './secret-store'
 import { type RelayLeg, type RelayLegEnd, type RelayLegOptions, openRelayLeg } from './team-connection'
@@ -14,19 +14,26 @@ import type { TeamStore } from './team-store'
  * - **Grants** (design D2–D3): one per paired phone while the setting is on, requested from the team server, stored in
  *   `RelayGrants`, revoked when unwanted. One reconcile at a time; after every awaited answer it re-reads the world.
  * - **Tunnels** (design D5–D6): `relay.incoming` is refused unless everything holds; otherwise the leg is opened to the
- *   membership's own server and handed to the remote access listener.
+ *   server that announced it, at its stored address and pin, and handed to the remote access listener.
+ * - **Per server** (`team-server-failover`, design D10): grants, the grant limit and `RELAY_DISABLED` are kept per
+ *   server; the phone is given its grants in server order (`relays`).
  * - **Phones are told** through `RemoteService.relayChanged`, which compares with what each connection was told.
  */
 
 /** The parts of `TeamService` the relay uses. */
 export interface RelayTeam {
   snapshot(): { enabled: boolean; status: TeamStatus }
+  /** The primary's stored operations and every authenticated server's (`team-servers`, design D6). */
   operations(): string[]
-  request(m: string, p?: Record<string, unknown>): Promise<Answer>
-  onState(listener: (status: TeamStatus) => void): () => void
-  onEvent(kind: string, listener: (data: unknown) => void): () => void
+  /** The team's servers in order, with their state (`team-servers`). */
+  links(): { server: string; authenticated: boolean; operations: string[] }[]
+  requestOn(server: string, m: string, p?: Record<string, unknown>): Promise<Answer>
+  onLinkState(listener: (server: string, state: 'connected' | 'disconnected') => void): () => void
+  onEvent(kind: string, listener: (data: unknown, server: string) => void): () => void
   onChange(listener: (snapshot: { enabled: boolean }) => void): () => void
   onCredentialDiscarded(listener: (value: { server: string; memberId: string }) => void): () => void
+  /** A secondary refused this device on a relay leg: set it aside (design D4). */
+  secondaryRefused(server: string): void
 }
 
 /** The parts of `RemoteService` the relay uses. */
@@ -37,7 +44,7 @@ export interface RelayRemote {
   relayThrottled(grant: string): boolean
   acceptRelayed(stream: RelayedStream, grant: string, phone: string): boolean
   relayChanged(deviceId?: string): void
-  setRelayProvider(provider: (deviceId: string) => RelayValue | null): void
+  setRelayProvider(provider: (deviceId: string) => RelayValue[]): void
   onRelayInputs(listener: () => void): () => void
 }
 
@@ -50,18 +57,20 @@ export interface RelayServiceDeps {
   openLeg?: (options: RelayLegOptions) => Promise<RelayLeg>
 }
 
-/** What the Team section shows of the relay (design D1). No grant id or secret. */
+/** What the Team section shows of the relay (design D1, and D11 of `team-server-failover`). No grant id or secret. */
 export interface RelayView {
   /** The setting. */
   on: boolean
-  /** The server lists the relay and remote access is on: the switch can be used. */
+  /** Some server lists the relay and remote access is on: the switch can be used. */
   available: boolean
   /** Why a switch that is on cannot be used now. */
   blocked?: 'remote-off' | 'server'
-  /** Paired phones holding an active grant, of all paired phones. */
+  /** Paired phones holding an active grant from at least one listed server, of all paired phones. */
   phones: { withGrant: number; paired: number }
-  /** The server refused a grant: the device holds the most it allows. */
+  /** Some server refused a grant: the device holds the most it allows there. */
   limitReached: boolean
+  /** The servers that refused a grant for that limit (their addresses). */
+  limitServers?: string[]
 }
 
 const GRANT_NAME_MAX = 64
@@ -78,9 +87,10 @@ export class RelayService {
   readonly #deps: RelayServiceDeps
   readonly #grants: RelayGrants
   #queue: Promise<void> = Promise.resolve()
-  #limitReached = false
-  /** `RELAY_DISABLED` was answered on a leg since the last `hello` listing the relay (server §13.6). */
-  #relayDisabled = false
+  /** Servers (`""` is the primary) that answered `TOO_MANY_GRANTS`. */
+  readonly #limitReached = new Set<string>()
+  /** Servers that answered `RELAY_DISABLED` on a leg since their last `hello` listing the relay (server §13.6). */
+  readonly #relayDisabled = new Set<string>()
   readonly #legs = new Set<RelayLeg>()
   readonly #listeners = new Set<() => void>()
   readonly #offs: (() => void)[] = []
@@ -94,20 +104,21 @@ export class RelayService {
   start(): void {
     const { team, remote } = this.#deps
     this.#grants.load(this.#binding())
-    remote.setRelayProvider((deviceId) => this.relayFor(deviceId))
+    remote.setRelayProvider((deviceId) => this.relaysFor(deviceId))
     this.#offs.push(
-      team.onState((status) => {
-        if (status !== 'connected') return
-        if (team.operations().includes('relay.grant')) this.#relayDisabled = false
+      team.onLinkState((server, state) => {
+        if (state !== 'connected') return
+        const link = team.links().find((l) => l.server === server)
+        if (link?.operations.includes('relay.grant')) this.#relayDisabled.delete(this.#key(server))
         void this.reconcile()
       }),
-      team.onEvent('relay.incoming', (data) => this.#incoming(data)),
+      team.onEvent('relay.incoming', (data, server) => this.#incoming(data, server)),
       team.onChange((snapshot) => {
         if (!snapshot.enabled) this.#endLegs()
         this.#local()
       }),
       team.onCredentialDiscarded(() => {
-        // The server deleted the grants with the device; open legs end there too (4004).
+        // The servers deleted the grants with the device; open legs end there too (4004).
         this.#local()
       }),
       remote.onRelayInputs(() => void this.reconcile()),
@@ -120,27 +131,46 @@ export class RelayService {
     this.#endLegs()
   }
 
+  // ---- The team's servers ----
+
+  /** The listed servers in order: the primary (`via` `""`), then the secondaries the primary lists. */
+  #servers(): GrantServer[] {
+    const membership = this.#deps.teamStore.get().membership
+    if (!membership) return []
+    return [
+      { via: '', address: membership.server.address, ...(membership.server.fingerprint ? { fingerprint: membership.server.fingerprint } : {}) },
+      ...(membership.servers ?? []).map((s) => ({ via: s.address, address: s.address, ...(s.fingerprint ? { fingerprint: s.fingerprint } : {}) })),
+    ]
+  }
+
+  #key(server: string): string {
+    return server === this.#deps.teamStore.get().membership?.server.address ? '' : server
+  }
+
   // ---- The setting and the view ----
 
   setOn(on: boolean): void {
     this.#deps.teamStore.updateMembership({ relay: on })
-    if (!on) this.#limitReached = false
+    if (!on) this.#limitReached.clear()
     void this.reconcile()
   }
 
   view(): RelayView {
     const membership = this.#deps.teamStore.get().membership
     const on = membership?.relay === true
-    const offered = (membership?.operations ?? []).includes('relay.grant')
+    const offered = this.#deps.team.operations().includes('relay.grant')
     const remoteOn = this.#deps.remote.enabled()
     const paired = this.#deps.remote.pairedDevices()
-    const withGrant = paired.filter((device) => this.#grants.activeFor(device.id)).length
+    const servers = this.#servers()
+    const withGrant = paired.filter((device) => servers.some((s) => this.#grants.activeFor(device.id, s.via))).length
+    const limitServers = servers.filter((s) => this.#limitReached.has(s.via)).map((s) => s.address)
     return {
       on,
       available: offered && remoteOn,
       ...(on && !remoteOn ? { blocked: 'remote-off' as const } : on && !offered ? { blocked: 'server' as const } : {}),
       phones: { withGrant, paired: paired.length },
-      limitReached: on && this.#limitReached,
+      limitReached: on && limitServers.length > 0,
+      ...(on && limitServers.length > 0 ? { limitServers } : {}),
     }
   }
 
@@ -149,12 +179,20 @@ export class RelayService {
     return () => this.#listeners.delete(listener)
   }
 
-  /** The phone's `relay` value: only with the Team feature and the setting on, for an active grant. */
-  relayFor(deviceId: string): RelayValue | null {
+  /**
+   * The phone's grants (`relays`, in server order): only with the Team feature and the setting on, active grants of
+   * listed servers — a paused (unlisted) server's are left out (design D10, D14).
+   */
+  relaysFor(deviceId: string): RelayValue[] {
     const state = this.#deps.teamStore.get()
     const membership = state.membership
-    if (!state.enabled || !membership || membership.relay !== true) return null
-    return this.#grants.relayFor(deviceId, membership.server)
+    if (!state.enabled || !membership || membership.relay !== true) return []
+    return this.#grants.relaysFor(deviceId, this.#servers())
+  }
+
+  /** A secondary unlisted for 30 days (design D14): its grants are forgotten and their phones told. */
+  settleServer(server: string): void {
+    if (this.#grants.forgetServer(server)) this.#local()
   }
 
   // ---- Grants ----
@@ -171,15 +209,18 @@ export class RelayService {
   }
 
   /**
-   * What needs no server (design D3): rebind to the current membership, mark unwanted grants to be revoked, tell
-   * phones whatever changed, tell the Team view.
+   * What needs no server (design D3): rebind to the current membership, mark unwanted grants to be revoked, forget the
+   * grants of a server the team no longer knows at all, tell phones whatever changed, tell the Team view.
    */
   #local(): void {
     try {
       this.#grants.bind(this.#binding())
       const wanted = this.#wanted()
+      const membership = this.#deps.teamStore.get().membership
+      const known = new Set(['', ...(membership?.servers ?? []).map((s) => s.address), ...(membership?.unlisted ?? []).map((s) => s.address)])
       for (const grant of this.#grants.list()) {
-        if (grant.state === 'active' && !wanted.has(grant.phone)) this.#grants.markRevoke(grant.id)
+        if (!known.has(grant.via)) this.#grants.forgetServer(grant.via)
+        else if (grant.state === 'active' && !wanted.has(grant.phone)) this.#grants.markRevoke(grant.id, grant.via)
       }
     } catch (error) {
       console.error(`[relay] grants could not be updated: ${String((error as Error).message ?? error)}`)
@@ -197,64 +238,80 @@ export class RelayService {
     return this.#queue
   }
 
+  /** Each authenticated, listed server that offers the relay, for its own grants (design D10). */
   async #round(): Promise<void> {
     this.#local()
+    const { team } = this.#deps
+    for (const server of this.#servers()) {
+      const link = team.links().find((l) => l.server === server.address)
+      if (!link?.authenticated || !link.operations.includes('relay.grants')) continue
+      try {
+        await this.#roundOn(server)
+      } catch (error) {
+        // The connection ended mid-round: that server's next `hello` reconciles again; the others go on.
+        console.error(`[relay] reconcile on a server stopped: ${String((error as Error).message ?? error)}`)
+      }
+    }
+    this.#emit()
+  }
+
+  async #roundOn(server: GrantServer): Promise<void> {
     const { team, remote } = this.#deps
-    if (team.snapshot().status !== 'connected' || !team.operations().includes('relay.grants')) return
+    const via = server.via
     const binding = this.#binding()
     if (!binding) return
     const sameBinding = (): boolean => {
       const now = this.#binding()
       return now !== null && now.server === binding.server && now.device === binding.device
     }
+    const request = (m: string, p: Record<string, unknown>): Promise<Answer> => team.requestOn(server.address, m, p)
 
     // 1. What the server holds for this device.
-    const listed = await team.request('relay.grants', {})
+    const listed = await request('relay.grants', {})
     if (!listed.ok || !sameBinding()) return
     const serverIds = new Set(
       (((listed.r as { grants?: unknown[] })?.grants ?? []) as Record<string, unknown>[])
         .map((g) => g.id)
         .filter((id): id is string => typeof id === 'string'),
     )
+    const mine = (): GrantView[] => this.#grants.list().filter((g) => g.via === via)
 
     // 2. Held here, gone there: forgotten, its phone told.
-    for (const grant of this.#grants.list()) {
-      if (!serverIds.has(grant.id)) this.#grants.remove(grant.id)
+    for (const grant of mine()) {
+      if (!serverIds.has(grant.id)) this.#grants.remove(grant.id, via)
     }
     this.#local()
 
     // 3. Held there, unknown here (a lost answer, a damaged store): revoked.
-    const known = new Set(this.#grants.list().map((g) => g.id))
+    const known = new Set(mine().map((g) => g.id))
     for (const id of serverIds) {
       if (known.has(id)) continue
-      await team.request('relay.revoke', { id })
+      await request('relay.revoke', { id })
       if (!sameBinding()) return
     }
 
     // 4–5. Unwanted grants (marked by `#local`): revoked, then removed.
-    for (const grant of this.#grants.list()) {
+    for (const grant of mine()) {
       if (grant.state !== 'revoke') continue
-      const answer = await team.request('relay.revoke', { id: grant.id })
+      const answer = await request('relay.revoke', { id: grant.id })
       if (!sameBinding()) return
-      if (answer.ok) this.#grants.remove(grant.id)
+      if (answer.ok) this.#grants.remove(grant.id, via)
     }
 
-    // 6. A wanted phone without a grant, only while remote access is on.
-    if (!remote.enabled()) {
-      this.#emit()
-      return
-    }
+    // 6. A wanted phone without a grant from this server, only while remote access is on.
+    if (!remote.enabled()) return
+    this.#limitReached.delete(via)
     for (const device of remote.pairedDevices()) {
-      if (!this.#wanted().has(device.id) || this.#grants.activeFor(device.id)) continue
+      if (!this.#wanted().has(device.id) || this.#grants.activeFor(device.id, via)) continue
       let name = grantName(device.name)
-      let answer = await team.request('relay.grant', { name })
+      let answer = await request('relay.grant', { name })
       if (!answer.ok && answer.e.code === 'BAD_PARAMS' && name !== 'phone') {
         name = 'phone'
-        answer = await team.request('relay.grant', { name })
+        answer = await request('relay.grant', { name })
       }
       if (!answer.ok) {
         if (answer.e.code === 'TOO_MANY_GRANTS') {
-          this.#limitReached = true
+          this.#limitReached.add(via)
           break
         }
         continue
@@ -266,28 +323,28 @@ export class RelayService {
       // The world may have moved while the answer was on its way (design D3).
       if (!sameBinding()) return
       if (this.#wanted().has(device.id)) {
-        this.#grants.add({ phone: device.id, id, secret, name })
+        this.#grants.add({ phone: device.id, via, id, secret, name })
         remote.relayChanged(device.id)
       } else {
-        this.#grants.add({ phone: device.id, id, secret, name }, 'revoke')
-        const revoked = await team.request('relay.revoke', { id })
+        this.#grants.add({ phone: device.id, via, id, secret, name }, 'revoke')
+        const revoked = await request('relay.revoke', { id })
         if (!sameBinding()) return
-        if (revoked.ok) this.#grants.remove(id)
+        if (revoked.ok) this.#grants.remove(id, via)
       }
     }
-    this.#emit()
   }
 
   // ---- Tunnels ----
 
-  #incoming(data: unknown): void {
+  /** `relay.incoming` from one of the team's servers: refused, or its leg opened to **that** server (design D10). */
+  #incoming(data: unknown, server: string): void {
     const d = (data ?? {}) as Record<string, unknown>
     const tunnel = d.tunnel
     const grant = d.grant
     if (typeof tunnel !== 'string' || !ID.test(tunnel) || typeof grant !== 'string' || !ID.test(grant)) return
     const refuse = (why: string): void => {
       console.log(`[relay] tunnel refused: ${why}`)
-      this.#deps.team.request('relay.refuse', { tunnel }).catch(() => undefined)
+      this.#deps.team.requestOn(server, 'relay.refuse', { tunnel }).catch(() => undefined)
     }
     const { remote, teamStore, secrets } = this.#deps
     const state = teamStore.get()
@@ -297,19 +354,26 @@ export class RelayService {
       refuse('off')
       return
     }
-    // 2. A grant held here and given to a phone that is still paired.
-    const held = this.#grants.byId(grant)
+    // 2. A listed server of the team — the leg goes to its stored address and pin, never one from the event.
+    const via = this.#key(server)
+    const target = this.#servers().find((s) => s.via === via)
+    if (!target) {
+      refuse('not a listed server')
+      return
+    }
+    // 3. A grant that server issued to this desktop, given to a phone that is still paired.
+    const held = this.#grants.byId(grant, via)
     if (!held || held.state !== 'active' || !remote.pairedDevices().some((device) => device.id === held.phone)) {
       refuse('unknown grant')
       return
     }
-    // 3. Not throttled.
+    // 4. Not throttled.
     if (remote.relayThrottled(grant)) {
       refuse('throttled')
       return
     }
-    // 4. The server did not say its relay is off since the last hello.
-    if (this.#relayDisabled) {
+    // 5. That server did not say its relay is off since its last hello.
+    if (this.#relayDisabled.has(via)) {
       refuse('relay disabled')
       return
     }
@@ -321,13 +385,12 @@ export class RelayService {
     const open = this.#deps.openLeg ?? openRelayLeg
     let leg: RelayLeg | null = null
     open({
-      // The stored membership's server and pin — the event carries no address.
-      server: membership.server.address,
-      ...(membership.server.fingerprint ? { fingerprint: membership.server.fingerprint } : {}),
+      server: target.address,
+      ...(target.fingerprint ? { fingerprint: target.fingerprint } : {}),
       deviceId: membership.device.id,
       secret,
       tunnel,
-      onEnd: (end) => this.#legEnded(end, leg),
+      onEnd: (end) => this.#legEnded(end, leg, via, target.address),
     }).then(
       (opened) => {
         leg = opened
@@ -339,10 +402,12 @@ export class RelayService {
     )
   }
 
-  #legEnded(end: RelayLegEnd, leg: RelayLeg | null): void {
+  #legEnded(end: RelayLegEnd, leg: RelayLeg | null, via: string, server: string): void {
     if (leg) this.#legs.delete(leg)
     if (end.kind === 'refused') {
-      if (end.code === 'RELAY_DISABLED') this.#relayDisabled = true
+      if (end.code === 'RELAY_DISABLED') this.#relayDisabled.add(via)
+      // A secondary refusing this device sets it aside; the primary's own connection decides for the primary.
+      if (end.code === 'AUTH_FAILED' && via !== '') this.#deps.team.secondaryRefused(server)
       console.log(`[relay] leg refused: ${end.code}`)
     }
   }

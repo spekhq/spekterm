@@ -110,3 +110,86 @@ test('a damaged relay value reads as off and keeps the membership (phone-relay)'
   assert.equal(store.get().membership?.device.id, 'd_1')
   assert.equal(store.get().membership?.relay, undefined)
 })
+
+// ---- The team's other servers (`team-server-failover`, design D2, D14) ----
+
+const SECONDARY = { address: 'wss://b.example.com:8443', fingerprint: 'B'.repeat(64) }
+
+function joined(): { file: string; store: TeamStore } {
+  const file = tmp()
+  const store = new TeamStore(file)
+  store.load()
+  store.setMembership(MEMBERSHIP)
+  return { file, store }
+}
+
+test('the servers and the team id round-trip through the file', () => {
+  const { file, store } = joined()
+  store.setServers({ teamId: 'team_1', servers: [SECONDARY] })
+  const again = new TeamStore(file)
+  again.load()
+  assert.equal(again.get().membership?.teamId, 'team_1')
+  assert.deepEqual(again.get().membership?.servers, [SECONDARY])
+})
+
+test('a damaged server entry is dropped without the others', () => {
+  const { file, store } = joined()
+  store.setServers({ teamId: 'team_1', servers: [SECONDARY] })
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+  raw.membership.servers = [{ address: 'http://evil.example.com' }, { address: 'wss://c.example.com', fingerprint: 'nothex' }, SECONDARY]
+  fs.writeFileSync(file, JSON.stringify(raw))
+  const again = new TeamStore(file)
+  again.load()
+  assert.equal(again.loadIssue(), null)
+  assert.deepEqual(again.get().membership?.servers, [SECONDARY])
+})
+
+test('a file without the fields reads as no secondaries', () => {
+  const { file } = joined()
+  const again = new TeamStore(file)
+  again.load()
+  assert.equal(again.get().membership?.servers, undefined)
+  assert.equal(again.get().membership?.teamId, undefined)
+})
+
+test('a cast patch through updateMembership writes none of the three', () => {
+  const { store } = joined()
+  store.updateMembership({ teamId: 'team_x', servers: [SECONDARY], unlisted: [{ ...SECONDARY, since: 1 }] } as never)
+  const m = store.get().membership
+  assert.equal(m?.teamId, undefined)
+  assert.equal(m?.servers, undefined)
+  assert.equal(m?.unlisted, undefined)
+})
+
+test("a hello's team update leaves the team id as it was", () => {
+  // Control: keeping the id under `team` would lose it here — `updateMembership` replaces `team` whole.
+  const { store } = joined()
+  store.setServers({ teamId: 'team_1', servers: [SECONDARY] })
+  store.updateMembership({ team: { name: 'Acme Inc' } })
+  assert.equal(store.get().membership?.teamId, 'team_1')
+  assert.equal(store.get().membership?.team.name, 'Acme Inc')
+})
+
+test('setMembership starts without the servers', () => {
+  const { store } = joined()
+  store.setServers({ teamId: 'team_1', servers: [SECONDARY] })
+  store.setMembership({ ...MEMBERSHIP, teamId: 'team_2', servers: [SECONDARY] })
+  assert.equal(store.get().membership?.teamId, undefined)
+  assert.equal(store.get().membership?.servers, undefined)
+})
+
+test('a secondary dropped from the list is kept as unlisted, and listed again it returns', () => {
+  const { store } = joined()
+  store.setServers({ teamId: 'team_1', servers: [SECONDARY] }, 100)
+  store.setServers({ teamId: 'team_1', servers: [] }, 200)
+  assert.equal(store.get().membership?.servers, undefined)
+  assert.deepEqual(store.get().membership?.unlisted, [{ ...SECONDARY, since: 200 }])
+  store.setServers({ teamId: 'team_1', servers: [] }, 300)
+  assert.equal(store.get().membership?.unlisted?.[0].since, 200, 'the time it dropped out is kept')
+  store.setServers({ teamId: 'team_1', servers: [SECONDARY] }, 400)
+  assert.deepEqual(store.get().membership?.servers, [SECONDARY])
+  assert.equal(store.get().membership?.unlisted, undefined)
+  store.setServers({ teamId: 'team_1', servers: [] }, 500)
+  store.forgetUnlisted([SECONDARY.address])
+  assert.equal(store.get().membership?.unlisted, undefined)
+})

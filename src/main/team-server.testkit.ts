@@ -36,7 +36,11 @@ export function makeCert(commonName = 'localhost'): TestCert {
 }
 
 export type Handler = (m: string, p: Record<string, unknown>, socket: WebSocket) =>
-  | { ok: true; r: unknown }
+  /**
+   * `events`: sent right after the answer **in the same write** (the socket corked around both), as spekterm-server
+   * does when it offers a waiting handoff at once after `hello` (`team-server-failover`, design D3).
+   */
+  | { ok: true; r: unknown; events?: { k: string; d: unknown }[] }
   | { ok: false; e: { code: string; message?: string; detail?: Record<string, unknown> } }
   | 'silent'
 
@@ -105,6 +109,15 @@ export async function startTestServer(cert: TestCert, handler: Handler): Promise
       frames.push({ m: frame.m, p: frame.p ?? {} })
       const answer = current(frame.m, frame.p ?? {}, socket)
       if (answer === 'silent') return
+      if (answer.ok && answer.events) {
+        const { events, ...rest } = answer
+        const raw = (socket as unknown as { _socket: { cork(): void; uncork(): void } })._socket
+        raw.cork()
+        socket.send(JSON.stringify({ t: 'res', id: frame.id, ...rest }))
+        for (const event of events) socket.send(JSON.stringify({ t: 'evt', ...event }))
+        process.nextTick(() => raw.uncork())
+        return
+      }
       socket.send(JSON.stringify({ t: 'res', id: frame.id, ...answer }))
     })
   })

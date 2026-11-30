@@ -73,12 +73,20 @@ test('control: an operation documented but not accepted fails and names it', () 
   assert.deepEqual(difference(server, doc).unknown, ['fs.writeFile'])
 })
 
-/** The relay's part of the contract (`phone-relay`): what the Android app builds its relay path on. */
+/**
+ * The relay's part of the contract (`phone-relay`, `team-server-failover`): what the Android app builds its relay path
+ * on — the list of grants in server order, and `relay` as its first element for older phones.
+ */
 export function relayStatements(doc) {
   return {
-    field: /`relay`: this phone's relay grant/.test(doc) && /"url": string, "fp"\?: string, "grant": string, "secret": string/.test(doc),
-    absent: /\*\*Absent means this phone has no grant: discard a stored one\.\*\*/.test(doc),
-    event: /- `relay\.changed`: `\{ "relay": Relay \| null \}`/.test(doc) && /`null` means no grant/.test(doc),
+    field:
+      /`relays`: this phone's relay grants, one per team server that issued one, in the team's server order/.test(doc) &&
+      /"url": string, "fp"\?: string, "grant": string, "secret": string/.test(doc) &&
+      /`relay`: \*\*the first element of `relays`\*\*, absent when `relays` is empty/.test(doc),
+    absent: /\*\*No grant in the answer means this phone has none: discard what you stored\*\*/.test(doc),
+    event:
+      /- `relay\.changed`: `\{ "relay": Relay \| null, "relays": \[Relay\] \}`/.test(doc) &&
+      /`relay` is its first\s+element, `null` when the list is empty/.test(doc),
     noPair: /accepts `hello` only\. `pair` is answered `PAIRING_FAILED`/.test(doc),
     throttle: /throttled per grant instead of per address/.test(doc),
   }

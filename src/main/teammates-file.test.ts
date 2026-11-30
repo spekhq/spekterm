@@ -68,6 +68,10 @@ describe('the teammates file', () => {
       operations: () => [],
       refreshMembers: async () => null,
       request: async () => ({ ok: true, r: {} }),
+      preferredServer: () => null,
+      available: () => false,
+      downSince: () => 0,
+      requestOn: async () => ({ ok: true, r: {} }),
     }
     const outbox = new TeammateOutbox({
       file: path.join(tmp(), 'team-outgoing.json'),

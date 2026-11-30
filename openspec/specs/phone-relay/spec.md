@@ -14,11 +14,12 @@ Settings → Team SHALL offer a setting that lets the desktop's paired phones re
 be off for a new membership and SHALL persist with the membership; leaving the team, or the membership being
 discarded, SHALL drop it.
 
-The control SHALL be shown when the membership's operations from the last `join` or `hello` answer list
-`relay.grant` and remote access is on, and SHALL also be shown whenever the setting is on. While it is on but cannot
-be used (remote access off, or the server's operations no longer list the relay), the section SHALL say which of the
-two is the reason. While it is on, the section SHALL say how many of the paired phones hold a grant, and SHALL say so
-when the server refused a grant because the device holds the most grants it allows.
+The control SHALL be shown when the stored operations of the server the device joined, or those of any of the team's
+servers whose connection is authenticated (`team-servers`), list `relay.grant` and remote access is on, and SHALL
+also be shown whenever the setting is on. While it is on but cannot be used (remote access off, or no server's
+operations list the relay), the section SHALL say which of the two is the reason. While it is on, the section SHALL
+say how many of the paired phones hold an active grant from at least one listed server, and SHALL say so, naming the server, when a
+server refused a grant because the device holds the most grants it allows there.
 
 Direct access SHALL stay the phone's first path: this setting adds a second one and changes nothing about the
 listener's port, addresses or pairing.
@@ -51,20 +52,24 @@ listener's port, addresses or pairing.
 
 ### Requirement: Each paired phone gets its own grant while the setting is on
 
-While the setting is on, remote access is on and the team connection is authenticated with a server listing the relay,
-the desktop SHALL hold one relay grant per paired phone, requested with `relay.grant` and named after the phone. It
+While the setting is on and remote access is on, the desktop SHALL hold one relay grant per paired phone **on each of
+the team's servers** (`team-servers`) whose connection is authenticated and whose operations list the relay,
+requested on that server with `relay.grant` and named after the phone. Every rule below applies per server: a grant
+is requested, listed, reconciled and revoked only on the server that issued it, and the grant limit
+(`TOO_MANY_GRANTS`) and a `RELAY_DISABLED` answer are kept per server. It
 SHALL request a grant when the setting is turned on (for every paired phone) and when a phone pairs while it is on.
 
-A grant's id and secret SHALL be kept only in the secret store, beside the id of the phone it was made for and bound
-to the membership's server address and device id; a stored grant whose binding does not match the current membership
+A grant's id and secret SHALL be kept only in the secret store, beside the id of the phone it was made for and the
+server that issued it, and bound to the membership (the address the device joined) and device id; a stored grant whose binding does not match the current membership
 SHALL be discarded. The desktop SHALL write a new grant to the store before telling the phone of it.
 
 The desktop SHALL revoke a phone's grant with `relay.revoke` when that phone is unpaired, when remote access is
 reset, and when the setting is turned off. A grant the desktop no longer wants SHALL never be given to a phone again,
-also while the revocation waits for a connection, and SHALL be revoked once the team connection is next
-authenticated. Turning remote access off SHALL NOT revoke grants.
+also while the revocation waits for a connection, and SHALL be revoked once the connection to its server is next
+authenticated. When the primary stops listing a secondary, that secondary's grants SHALL be paused — kept, and not given to
+phones — and forgotten, their phones told, only after it has gone unlisted for 30 days (`team-servers`). Turning remote access off SHALL NOT revoke grants.
 
-After every successful `hello`, the desktop SHALL reconcile with `relay.grants`: revoke every grant the server holds
+After every successful `hello` on a server, the desktop SHALL reconcile that server's grants with `relay.grants`: revoke every grant the server holds
 for this device that the desktop does not hold, and forget (telling its phone) every grant the desktop holds that the
 server no longer has. A grant whose answer arrives after its phone stopped being wanted (the setting turned off, the
 phone unpaired, remote access reset) SHALL NOT be given to the phone and SHALL be revoked.
@@ -137,22 +142,41 @@ revoked; turning it on again SHALL give the grants back.
 - **WHEN** the stored grants were made for another server address or device id than the current membership's
 - **THEN** they are discarded and no phone is told of them
 
+#### Scenario: Each server issues its own grant for a phone
+
+- **WHEN** the team has a primary and a secondary, both connected and listing the relay, one phone is paired and the
+  user turns the setting on
+- **THEN** each server holds one grant for this device named after the phone, and the phone is told both, the
+  primary's first
+
+#### Scenario: One server at its grant limit does not stop the other
+
+- **WHEN** the primary answers `relay.grant` with `TOO_MANY_GRANTS` and the secondary accepts it
+- **THEN** the phone is told the secondary's grant, and the Team section notes the limit
+
+#### Scenario: Grants stored by the previous version stay the primary's
+
+- **WHEN** the secret store holds grants written by the previous version, and the desktop starts
+- **THEN** they are kept as the primary's grants, and each phone is still told its grant
+
 ### Requirement: A tunnel is accepted only for a grant the desktop holds, and only to its own server
 
-When the team server announces that a phone asks for a tunnel (`relay.incoming`), the desktop SHALL refuse it with
-`relay.refuse` when the setting is off, when remote access is off or not listening, when the grant is not one the
-desktop holds and has given to a phone that is still paired, when that grant is throttled, or when the server
-answered `RELAY_DISABLED` since the last `hello`.
+When one of the team's servers announces that a phone asks for a tunnel (`relay.incoming`), the desktop SHALL refuse
+it on that server with `relay.refuse` when the setting is off, when remote access is off or not listening, when the
+grant is not one that server issued to the desktop and the desktop has given to a phone that is still paired, when
+that grant is throttled, or when that server answered `RELAY_DISABLED` since its last `hello`.
 
-Otherwise the desktop SHALL open its leg of the tunnel to the `/relay` path of the server of its own membership, as
-stored, with the same certificate check as the team connection, and SHALL send nothing before that check. It SHALL
+Otherwise the desktop SHALL open its leg of the tunnel to the `/relay` path of **the server that announced it**, at
+its stored address (the address the device joined, or the secondary's from the primary's list), with that server's
+certificate check, and SHALL send nothing before that check. It SHALL
 NOT take an address from the event. It SHALL send exactly one request, `relay.accept`, and nothing more until its
 answer. A leg that has not been answered within ten seconds SHALL be ended.
 
 After an accepted answer, the leg's bytes SHALL be handed to the remote access listener as one more incoming
 connection, and every write the desktop makes on the leg SHALL be cut into messages of at most 64 KiB. Every end the
 desktop decides SHALL end the leg's WebSocket at once, without waiting for a closing handshake. An `AUTH_FAILED`
-answer on a leg SHALL NOT discard the membership by itself; the team connection does that on its own path.
+answer on a leg SHALL NOT discard the membership by itself; the primary's connection does that on its own path. An
+`AUTH_FAILED` answer on a leg to a secondary SHALL set that secondary aside (`team-servers`).
 
 #### Scenario: A tunnel for a held grant reaches the listener
 
@@ -177,13 +201,23 @@ answer on a leg SHALL NOT discard the membership by itself; the team connection 
 
 #### Scenario: The leg goes only to the membership's server
 
-- **WHEN** a tunnel is accepted
-- **THEN** the desktop's leg connects to the stored membership's server address and checks its stored pin, and to no
-  other host
+- **WHEN** the server the device joined announces a tunnel and it is accepted
+- **THEN** the desktop's leg connects to that server's stored address and checks its stored pin, and to no other host
+
+#### Scenario: A secondary's tunnel goes to that secondary
+
+- **WHEN** a secondary announces a tunnel for a grant it issued, and it is accepted
+- **THEN** the desktop's leg connects to that secondary's stored address and checks its stored pin, and to no other
+  host
+
+#### Scenario: A secondary refusing the leg is set aside
+
+- **WHEN** a secondary announces a tunnel and answers the leg's `relay.accept` with `AUTH_FAILED`
+- **THEN** the desktop keeps the credential, and the secondary is shown as set aside
 
 #### Scenario: A pin mismatch sends nothing
 
-- **WHEN** a tunnel is accepted and the certificate presented on the leg does not match the membership's pin
+- **WHEN** a tunnel is accepted and the certificate presented on the leg does not match that server's stored pin
 - **THEN** the leg ends without sending `relay.accept` or any other byte
 
 #### Scenario: A large message crosses the tunnel

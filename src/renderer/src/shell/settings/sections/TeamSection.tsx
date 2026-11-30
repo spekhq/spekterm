@@ -158,13 +158,14 @@ function Joined({ view, onPasteNew }: { view: TeamView; onPasteNew: () => void }
         <dd className="text-ink">
           {m.member.displayName} (@{m.member.handle})
         </dd>
-        <dt className="text-ink-faint">{t('team.server')}</dt>
+        <dt className="text-ink-faint">{(view.servers?.length ?? 0) > 1 ? t('team.joinedServer') : t('team.server')}</dt>
         <dd className="select-text break-all font-mono text-ink">
           {m.server}
           {m.pinned ? <span className="ml-2 font-sans text-ink-faint">({t('team.pinned')})</span> : null}
         </dd>
       </dl>
 
+      <Servers view={view} />
       <DeviceName name={m.device} connected={connected} offered={m.operations.includes('device.rename')} />
       <Relay view={view} />
       <Members view={view} />
@@ -176,6 +177,58 @@ function Joined({ view, onPasteNew }: { view: TeamView; onPasteNew: () => void }
       ) : null}
 
       <Leave view={view} />
+    </div>
+  )
+}
+
+const SET_ASIDE_REASON_KEYS = {
+  REFUSED: 'team.servers.reason.REFUSED',
+  TEAM_MISMATCH: 'team.servers.reason.TEAM_MISMATCH',
+  PIN_MISMATCH: 'team.servers.reason.PIN_MISMATCH',
+  UNSUPPORTED_VERSION: 'team.servers.reason.UNSUPPORTED_VERSION',
+  UNSUPPORTED_VERSION_spekterm: 'team.servers.reason.UNSUPPORTED_VERSION_spekterm',
+  UNSUPPORTED_VERSION_server: 'team.servers.reason.UNSUPPORTED_VERSION_server',
+  FAULT: 'team.servers.reason.FAULT',
+} as const
+
+function setAsideReasonKey(reason: string | undefined, older: 'spekterm' | 'server' | undefined): (typeof SET_ASIDE_REASON_KEYS)[keyof typeof SET_ASIDE_REASON_KEYS] {
+  const name = reason === 'UNSUPPORTED_VERSION' && older ? `UNSUPPORTED_VERSION_${older}` : (reason ?? 'FAULT')
+  return name in SET_ASIDE_REASON_KEYS ? SET_ASIDE_REASON_KEYS[name as keyof typeof SET_ASIDE_REASON_KEYS] : SET_ASIDE_REASON_KEYS.FAULT
+}
+
+/**
+ * Every server of a team that runs more than one (`team-servers`, design D11): role, state, and why one is set aside.
+ * A team with one server shows today's single server line only.
+ */
+function Servers({ view }: { view: TeamView }): React.JSX.Element | null {
+  const { t } = useTranslation()
+  const servers = view.servers ?? []
+  if (servers.length < 2) return null
+  const setAside = servers.some((s) => s.state === 'set-aside')
+  return (
+    <div className="mt-3">
+      <p className="text-xs text-ink-faint">{t('team.servers.label')}</p>
+      <ul aria-label={t('team.servers.label')} className="mt-1 space-y-1 text-xs">
+        {servers.map((s) => (
+          <li key={s.address} className="flex flex-wrap items-baseline gap-x-2">
+            <span className="select-text break-all font-mono text-ink">{s.address}</span>
+            <span className="text-ink-faint">
+              {t(`team.servers.role.${s.role}`)}
+              {s.pinned ? ` · ${t('team.pinned')}` : ''}
+            </span>
+            <span className={s.state === 'set-aside' ? 'text-danger' : s.state === 'connected' ? 'text-ink' : 'text-ink-faint'}>
+              {s.state === 'set-aside'
+                ? t('team.servers.setAside', { reason: t(setAsideReasonKey(s.reason, s.olderSide)) })
+                : s.state === 'reconnecting' && s.nextAt !== undefined
+                  ? t('team.servers.reconnectingAt', {
+                      when: formatTime(new Date(s.nextAt), { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+                    })
+                  : t(`team.servers.state.${s.state}`)}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {setAside ? <p className={HINT_CLASS}>{t('team.servers.stillWorks')}</p> : null}
     </div>
   )
 }
@@ -207,7 +260,9 @@ function Relay({ view }: { view: TeamView }): React.JSX.Element | null {
             : relay.blocked === 'server'
               ? t('team.relay.blockedServer')
               : relay.limitReached
-                ? t('team.relay.limit', { withGrant: relay.phones.withGrant, paired: relay.phones.paired })
+                ? (view.servers?.length ?? 0) > 1 && relay.limitServers
+                  ? t('team.relay.limitServers', { withGrant: relay.phones.withGrant, paired: relay.phones.paired, servers: relay.limitServers.join(', ') })
+                  : t('team.relay.limit', { withGrant: relay.phones.withGrant, paired: relay.phones.paired })
                 : t('team.relay.phones', { withGrant: relay.phones.withGrant, paired: relay.phones.paired })}
         </p>
       ) : null}

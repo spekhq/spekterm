@@ -11,8 +11,9 @@ no connection to tell it of one.
 
 **The relay, a second path.** When the desktop is on a team (spekterm-server 0.4.0 or later, relaying on) and the user
 turned on "Reach this desktop from your phones through the team server", the desktop gives each paired phone a relay
-grant (section 4, `relay`). Away from the desktop's network, the phone can then ask the team server for a tunnel; the
-desktop dials that server and the server splices the two connections, passing the phone's TLS to the desktop without
+grant from each of the team's servers (section 4, `relays`; a team may run more than one server, spekterm-server
+`docs/protocol.md` section 14). Away from the desktop's network, the phone can then ask a team server for a tunnel; the
+desktop dials that same server and the server splices the two connections, passing the phone's TLS to the desktop without
 reading it (spekterm-server `docs/protocol.md` section 13). Inside the tunnel, everything in this document applies as on
 a direct connection, the certificate pin included — with the differences in section 4. Direct access stays the first
 choice.
@@ -138,7 +139,7 @@ chosen. This document is version 1.
 
 ### `hello`
 
-`p`: `{ "protocol": [1], "deviceId": "…", "deviceSecret": "…" }` → `r`: `{ "protocol": 1, "server": { "name", "version" }, "addresses": [string], "operations": [string], "relay"?: Relay }`
+`p`: `{ "protocol": [1], "deviceId": "…", "deviceSecret": "…" }` → `r`: `{ "protocol": 1, "server": { "name", "version" }, "addresses": [string], "operations": [string], "relays"?: [Relay], "relay"?: Relay }`
 
 `addresses`: where the desktop may be reached now, built the same way as the pairing link's `a` list (its
 non-loopback interface addresses, IPv4 first, then IPv6 other than link-local, then the user's additional
@@ -150,17 +151,24 @@ operation is listed: an older desktop does not have `sessions.rename`, `sessions
 `attachments.put`, `conversation.answer`, `openspec.watch`, `sessions.submitPrefill`, `files.read`, `images.read` or `conversation.setModel`, and answers them `UNKNOWN_OPERATION`. Protocol version 1 grows only by new fields,
 operations, event values and error codes (section 9, obligation 7).
 
-`relay`: this phone's relay grant, present only when the desktop holds one for this device:
-`{ "url": string, "fp"?: string, "grant": string, "secret": string }`.
+`relays`: this phone's relay grants, one per team server that issued one, in the team's server order — the primary
+(the server the desktop joined) first, then its secondaries in the primary's order. Each is a **Relay**:
+`{ "url": string, "fp"?: string, "grant": string, "secret": string }`. An empty list means this phone has no grant. A
+desktop that knows this field always sends it; an older desktop does not send it.
+
+`relay`: **the first element of `relays`**, absent when `relays` is empty — kept for phones that know only one grant.
+A phone that finds `relays` uses it and ignores `relay`; a phone that finds no `relays` (an older desktop) uses `relay`.
 
 | Field | Meaning |
 |---|---|
-| `url` | The team server's address as the desktop's membership holds it: `wss://host` or `wss://host:port`, no path. Open `<url>/relay`. |
-| `fp` | Present only when the membership pins the team server's certificate: SHA-256 of its leaf (DER), 64 upper-case hex digits; compare case-insensitively. Without it, check the team server's certificate against the system's trust store and the host name. |
+| `url` | The issuing team server's address as the desktop's membership holds it: `wss://host` or `wss://host:port`, no path. Open `<url>/relay`. |
+| `fp` | Present only when the membership pins that team server's certificate: SHA-256 of its leaf (DER), 64 upper-case hex digits; compare case-insensitively. Without it, check the team server's certificate against the system's trust store and the host name. |
 | `grant` | The grant id: 1–64 characters of `A`–`Z`, `a`–`z`, `0`–`9`, `_`, `-`. Opaque. |
 | `secret` | The grant secret. Store it in protected storage, as the device credential. |
 
-**Absent means this phone has no grant: discard a stored one.** It is never in the `pair` answer — the desktop asks the
+**No grant in the answer means this phone has none: discard what you stored**, and a grant no longer listed is
+discarded alone. Each grant is used only with the server it names: a grant is refused by every other server. Neither
+field is ever in the `pair` answer — the desktop asks the
 team server for the grant after pairing, and the phone receives it by `relay.changed` (section 6). Not an operation:
 `operations` does not list it. How the phone uses it is spekterm-server `docs/protocol.md` section 13.
 
@@ -869,9 +877,10 @@ current value, never a difference:
 - `addresses.changed`: `{ "addresses": [string] }`, the same list as in the `hello` answer, sent when it changes
   while you are connected (checked every few seconds). There is no operation for it: on reconnecting, the
   `hello` answer carries the current list.
-- `relay.changed`: `{ "relay": Relay | null }`, sent **only to the connections of the device it concerns**, when the
-  value its `hello` answer would carry changes: a grant appears, is replaced, or goes away. `null` means no grant:
-  discard a stored one. The desktop sends `null` when the user turns the relay or the Team feature off, unpairs the
+- `relay.changed`: `{ "relay": Relay | null, "relays": [Relay] }`, sent **only to the connections of the device it
+  concerns**, when the values its `hello` answer would carry change: a grant appears, is replaced, or goes away, on any
+  of the team's servers. `relays` is the complete list (an older desktop sends no `relays`); `relay` is its first
+  element, `null` when the list is empty: discard what you stored. The desktop sends `null` when the user turns the relay or the Team feature off, unpairs the
   phone, or leaves the team; turning the Team feature on again sends the grant again. On reconnecting, the `hello`
   answer carries the current value.
 
@@ -980,9 +989,10 @@ open (on Android, a foreground service), and reconnect with backoff when the net
     tell the user before sending that the conversation's cache is lost and the choice becomes the agent's default;
     never send a bare `/model` or `/effort`; hold the reply box until `conversation.status`'s `model` or the entry for
     `r.text` shows the switch, and after a few seconds say it may be waiting at the desktop.
-21. **Keep a relay grant only as the desktop last stated it.** Store `relay` in protected storage; discard it when a
-    `hello` answer has none or `relay.changed` says `null`; replace it when either carries another. Never pair through
-    the relay, and use a grant only with the credential of the device it was given to.
+21. **Keep relay grants only as the desktop last stated them.** Store `relays` in protected storage (or `relay`, from a
+    desktop that sends no `relays`); discard every grant a `hello` answer or `relay.changed` no longer lists, and
+    replace the list with the one either carries. Use each grant only with the server it names, never pair through the
+    relay, and use a grant only with the credential of the device it was given to.
 22. **Warn the user before `conversation.answer` with `despiteTyped`**, and send it only on their confirmation: keys
     were typed into that session on the computer, and the answer may then not take, or submit choices they did not
     make (section 5). After a `sent` outcome, say it could not be confirmed. Offer it only for `blockedBy: "typed"`.

@@ -583,20 +583,22 @@ void app.whenReady().then(async () => {
   // Being on a team (`team-membership`): off by default; connects only while on and joined. Its notifications have a
   // backend of their own (a backend holds one activation handler), the probes' stub under the same gate.
   const teamStore = new TeamStore(join(app.getPath('userData'), 'team.json'))
+  const teamNotifier = createTeamNotifier({
+    backend: usingThrowawayProfile()
+      ? createStubBackend({ root: join(app.getPath('userData'), 'team-notify-stub') })
+      : electronNotifyBackend(),
+    onActivate: () =>
+      void presence.ensure().then(() => {
+        const window = liveWindow()
+        if (window) sendShowTeam(window)
+      }),
+  })
   const teamService = new TeamService({
     store: teamStore,
     secrets: secretStore,
     appVersion: app.getVersion(),
-    notifyStop: createTeamNotifier({
-      backend: usingThrowawayProfile()
-        ? createStubBackend({ root: join(app.getPath('userData'), 'team-notify-stub') })
-        : electronNotifyBackend(),
-      onActivate: () =>
-        void presence.ensure().then(() => {
-          const window = liveWindow()
-          if (window) sendShowTeam(window)
-        }),
-    }),
+    notifyStop: teamNotifier.stop,
+    notifySetAside: teamNotifier.setAside,
   })
   teamService.start()
   powerMonitor.on('resume', () => teamService.resume())
@@ -1011,6 +1013,10 @@ void app.whenReady().then(async () => {
     operations: () => teamService.operations(),
     refreshMembers: (options) => teamService.refreshMembers(options),
     request: (m, p) => teamService.request(m, p),
+    preferredServer: (m) => teamService.preferredServer(m),
+    available: (server, m) => teamService.available(server, m),
+    downSince: (server) => teamService.downSince(server),
+    requestOn: (server, m, p) => teamService.requestOn(server, m, p),
   }
   /**
    * The way back (`teammate-handoff-return`): the Sent list (`TeammateSent`) and the reports on teammates' handoffs
@@ -1024,8 +1030,8 @@ void app.whenReady().then(async () => {
       membership: () => teamService.membership(),
       deviceId,
       operations: () => teamService.operations(),
-      connected: () => teamService.snapshot().status === 'connected',
-      request: (m, p) => teamService.request(m, p),
+      available: (server, m) => teamService.available(server, m),
+      requestOn: (server, m, p) => teamService.requestOn(server, m, p),
     },
     onChange: () => {
       notifyIntakeChanged()
@@ -1060,8 +1066,10 @@ void app.whenReady().then(async () => {
       teamName: () => teamService.snapshot().membership?.team.name ?? '',
       operations: () => teamService.operations(),
       connected: () => teamService.snapshot().status === 'connected',
-      request: (m, p) => teamService.request(m, p),
       deviceId,
+      available: (server, m) => teamService.available(server, m),
+      linkUp: (server) => teamService.links().some((l) => l.server === server && l.authenticated),
+      requestOn: (server, m, p) => teamService.requestOn(server, m, p),
     },
     deliver: (contents, provenance) => intakeService.deliver(contents, TEAMMATE_ADAPTER, provenance),
     hasRoom: () => intakeService.hasRoom(),
@@ -1075,7 +1083,8 @@ void app.whenReady().then(async () => {
       membership: () => teamService.membership(),
       deviceId,
       connected: () => teamService.snapshot().status === 'connected',
-      request: (m, p) => teamService.request(m, p),
+      linkUp: (server) => teamService.links().some((l) => l.server === server && l.authenticated),
+      requestOn: (server, m, p) => teamService.requestOn(server, m, p),
     },
     // Reports that did not reach the sender (D8): one trace and a notification, naming the handoff and its sender.
     stopped: (stop) => {
@@ -1100,7 +1109,7 @@ void app.whenReady().then(async () => {
       teammateReturn.link({
         handoffId,
         sessionId,
-        stamp: { ...stamp.membership, deviceId: stamp.deviceId },
+        stamp: { ...stamp.membership, deviceId: stamp.deviceId, ...(stamp.via ? { via: stamp.via } : {}) },
         title: record?.content?.authored.title ?? '',
         senderName: record?.content?.authored.actor ?? '',
       })
@@ -1333,17 +1342,27 @@ void app.whenReady().then(async () => {
     notifyIntakeChanged()
   })
   teamService.onMembers(() => writeTeammates())
+  // The team as a whole entering or leaving the connected state (some server is, none is).
   teamService.onState((state) => {
     writeTeammates()
-    if (state === 'connected') {
-      teammateOutbox.pump()
-      teammateInbox.connected()
-      // After every `hello` (and `join`): the Sent list syncs from its stored cursor (protocol §12 sending rule 1).
-      teammateSent.connected()
-      teammateReturn.connected()
-    } else {
+    if (state !== 'connected') {
       teammateOutbox.disconnected()
       teammateInbox.disconnected()
+    }
+  })
+  // One server's connection (`team-servers`, design D6): what that server holds is acknowledged, synced and reported
+  // there — after every `hello` (and `join`) the Sent list syncs that server from its own cursor (protocol §12 rule 1).
+  const linkUp = (server: string): void => {
+    teammateOutbox.pump()
+    teammateInbox.connected(server)
+    teammateSent.connected(server)
+    teammateReturn.connected()
+  }
+  teamService.onLinkState((server, state) => {
+    if (state === 'connected') linkUp(server)
+    else {
+      teammateInbox.disconnected(server)
+      teammateOutbox.pump()
     }
   })
   teamService.onCredentialDiscarded(() => {
@@ -1351,20 +1370,21 @@ void app.whenReady().then(async () => {
     teammateInbox.credentialDiscarded()
     teammateReturn.membershipChanged()
   })
-  teamService.onEvent('handoff.incoming', (data) => teammateInbox.incoming(data))
-  teamService.onEvent('handoff.status', (data) => teammateSent.status(data))
+  // A secondary the primary has not listed for 30 days (`team-servers`, design D14): its records are settled, visibly.
+  teamService.onServerSettled((server) => {
+    void teammateInbox.settleServer(server)
+    teammateReturn.settleServer(server)
+    relayService.settleServer(server)
+  })
+  teamService.onEvent('handoff.incoming', (data, server) => teammateInbox.incoming(data, server))
+  teamService.onEvent('handoff.status', (data, server) => teammateSent.status(data, server))
   teammateOutbox.start()
   teammateInbox.start()
   teammateSent.start()
   teammateReturn.start()
   writeTeammates()
-  // The team service started before these listened: a connection already up is acted on now.
-  if (teamService.snapshot().status === 'connected') {
-    teammateOutbox.pump()
-    teammateInbox.connected()
-    teammateSent.connected()
-    teammateReturn.connected()
-  }
+  // The team service started before these listened: connections already up are acted on now.
+  for (const link of teamService.links()) if (link.authenticated) linkUp(link.server)
   app.on('will-quit', () => {
     teammateOutbox.dispose()
     teammateInbox.dispose()

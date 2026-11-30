@@ -147,7 +147,7 @@ const pairing = new PairingCodes()
 /** What each authenticated connection streams to its phone: set per case. */
 let stream: { kibPerSecond: number; snapshotBytes: number } = { kibPerSecond: 0, snapshotBytes: 0 }
 const connections: RemoteConnection[] = []
-let relayProvider: ((id: string) => unknown) | null = null
+let relayProvider: ((id: string) => unknown[]) | null = null
 const listener = new RemoteServer({
   store: remoteStore,
   pairing,
@@ -156,8 +156,8 @@ const listener = new RemoteServer({
   addresses: () => ['127.0.0.1'],
   operations: () => ['terminal.watch'],
   authExtras: (deviceId) => {
-    const relay = relayProvider?.(deviceId) ?? null
-    return relay ? { relay } : {}
+    const relays = relayProvider?.(deviceId) ?? []
+    return { relays, ...(relays.length > 0 ? { relay: relays[0] } : {}) }
   },
   openSession: (connection) => {
     connections.push(connection)
@@ -220,7 +220,7 @@ const phone = { deviceId: paired.response.r.deviceId as string, deviceSecret: pa
 check('no relay leg is open before a phone asks', relay.openLegs === 0)
 relay.setOn(true)
 await relay.reconcile()
-const grant = relay.relayFor(phone.deviceId)
+const grant = relay.relaysFor(phone.deviceId)[0] ?? null
 check('turning the relay on gives the phone a grant for this server', grant !== null && grant.url === `wss://localhost:${serverPort}`, JSON.stringify({ url: grant?.url, fp: grant?.fp ? 'present' : 'absent' }))
 if (!grant) await finish(1)
 

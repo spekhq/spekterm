@@ -1187,6 +1187,7 @@
     "member": "You",
     "device": "This device",
     "server": "Server",
+    "joinedServer": "Joined through",
     "pinned": "pinned certificate",
     "members": "Members",
     "membersFetched": "as of {{when}}",
@@ -1197,6 +1198,7 @@
       "statement": "Away from this computer's network, your paired phones can connect through the team's server. The server passes the encrypted connection on without reading it; it sees which phone connects, when, and how much. This computer connects to the server only when a phone asks. Pairing still happens only directly.",
       "phones": "{{withGrant}} of {{paired}} paired phones can connect through the server.",
       "limit": "{{withGrant}} of {{paired}} paired phones can connect through the server: the server allows no more for this device.",
+      "limitServers": "{{withGrant}} of {{paired}} paired phones can connect through the team: {{servers}} allows no more for this device.",
       "blockedRemoteOff": "Remote access is off, so no phone can connect.",
       "blockedServer": "The team server no longer offers this, so no phone can connect through it."
     },
@@ -1214,6 +1216,30 @@
     "removeLocallyStatement": "The server keeps listing this device until the team's admin revokes it.",
     "removeLocallyConfirm": "Remove",
     "pasteNew": "Paste a new invite",
+      "servers": {
+        "label": "Servers",
+        "role": {
+          "primary": "primary",
+          "secondary": "secondary"
+        },
+        "state": {
+          "connected": "connected",
+          "connecting": "connecting",
+          "reconnecting": "reconnecting"
+        },
+        "setAside": "not used: {{reason}}",
+        "reason": {
+          "REFUSED": "it refused this device",
+          "TEAM_MISMATCH": "it belongs to another team",
+          "PIN_MISMATCH": "its certificate changed",
+          "UNSUPPORTED_VERSION": "it speaks another protocol version",
+          "UNSUPPORTED_VERSION_spekterm": "it speaks a newer protocol version: update spekterm",
+          "UNSUPPORTED_VERSION_server": "it speaks an older protocol version: its operator needs to upgrade it",
+          "FAULT": "spekterm and it could not understand each other"
+        },
+        "reconnectingAt": "reconnecting — next try at {{when}}",
+        "stillWorks": "The team still works through its other servers. Its operator may need to fix the server it does not use; spekterm tries it again later."
+      },
     "notify": {
       "title": "Team “{{team}}”",
       "REPLACED": "Another spekterm is using this device's credential, so this one stopped.",
@@ -1221,7 +1247,12 @@
       "FAULT": "spekterm and the team server could not understand each other.",
       "PIN_MISMATCH": "The server's certificate changed. You need a new device invite.",
       "CREDENTIAL_UNAVAILABLE": "This computer's team credential cannot be found.",
-      "REVOKED": "This device was removed from the team."
+      "REVOKED": "This device was removed from the team.",
+      "setAside": {
+        "REFUSED": "The team server {{server}} refused this device. The team still works through its other servers; its operator may need to fix it.",
+        "TEAM_MISMATCH": "The server {{server}} belongs to another team, so it is not used. The team still works through its other servers.",
+        "PIN_MISMATCH": "The certificate of the team server {{server}} changed, so it is not used. The team still works through its other servers."
+      }
     }
   },
   "quickReplies": {
