@@ -3,7 +3,7 @@ title: spekterm for Android — Privacy policy
 description: What spekterm for Android sends, where it sends it, and what it keeps on your phone.
 ---
 
-Effective 2026-11-06.
+Effective 2026-11-30.
 
 spekterm for Android ("the app") is the companion app of spekterm, the desktop workbench. It is open source:
 [github.com/spekhq/spekterm-android](https://github.com/spekhq/spekterm-android). It is available on
@@ -28,6 +28,11 @@ only your desktop's certificate, so the team's servers cannot read or change wha
 a team server does see your phone's IP address, when it connects and for how long, how many bytes cross each way, and
 which pass it used; its logs record ids, durations and byte counts, not addresses or content. Each server's operator
 sees this only for the connections that go through that server. Pairing always happens directly.
+
+**On your phone's own hotspot.** When your phone shares its Wi-Fi hotspot (on Android versions that report it as a local
+network), the app also looks for your desktop among the devices connected to that hotspot: it tries the paired port on
+each of them and accepts only your desktop's certificate. A device that is not your desktop receives only the start of a
+connection — the TCP handshake and, if it accepts the port, the TLS greeting — and nothing else.
 
 ## What goes to your desktop
 
