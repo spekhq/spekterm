@@ -5,7 +5,7 @@ import { preferredTitle } from '../../shared/lineage/label'
 import type { LiveSession } from '../close-prompt'
 import { clearAgentEvents } from '../agent-events'
 import { clearAgentStatus, contextPercentSince } from '../agent-status'
-import { clearWait, forgetRequests, subscribeWait, waitStateOf } from '../agent-wait'
+import { clearWait, forgetRequests, resetTasks, subscribeWait, waitStateOf } from '../agent-wait'
 import { HibernationTracker } from '../hibernation'
 import { tickPeriodMs } from '../hibernation-policy'
 import { forgetSubmission, hasUnconfirmedSubmission } from '../intake-prefill'
@@ -330,6 +330,9 @@ function serviceFor(
       contents.send(TERMINAL_CHANNELS.data, sessionId, chunk)
     },
     spawned: (sessionId) => {
+      // A new process — a heal included, which returns before `exit` — knows none of the earlier one's background
+      // tasks (`remote-background-task-detail` D1). Its events are drained only after this (a 400 ms tick).
+      resetTasks(sessionId)
       recordSpawned(sessions, sessionId)
       remoteTerminalOutput.spawned(sessionId)
     },

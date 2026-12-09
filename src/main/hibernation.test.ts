@@ -123,6 +123,20 @@ describe('HibernationTracker (session-hibernation)', () => {
     assert.equal(tracker.conversationWatched('w'), false, 'a window is not a device')
   })
 
+  it('a background task watch keeps the session in use but is not reading its conversation (remote-background-task-detail)', () => {
+    const { tracker, advance, setWait } = setup()
+    tracker.track('c', 'claude')
+    setWait('c', 'ready')
+    tracker.setRemoteWatched('remote:1:task', 'c')
+    advance(2 * HOUR)
+    assert.equal(tracker.isDisplayed('c'), true)
+    assert.equal(tracker.eligible('c', 'idle', HOUR), false, 'a watched task keeps it running')
+    assert.equal(tracker.conversationWatched('c'), false, 'so the session is not looked at')
+    tracker.setRemoteWatched('remote:1:task', null)
+    advance(HOUR)
+    assert.equal(tracker.eligible('c', 'idle', HOUR), true)
+  })
+
   it('a remote watch and a window are counted separately', () => {
     const { tracker, advance } = setup()
     tracker.track('s', 'shell')

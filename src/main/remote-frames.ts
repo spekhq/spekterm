@@ -48,6 +48,7 @@ export const ERROR_CODES = [
   'FILE_GONE',
   'FILE_CHANGED',
   'NO_IMAGE',
+  'NO_TASK',
   'INTERNAL',
 ] as const
 

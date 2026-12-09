@@ -125,7 +125,8 @@ Someone is looking at a session when:
 
 - it is the session a window displays, and that window has focus; or
 - a paired device watches its conversation. A device holds that watch only while the conversation is on its screen.
-  Watching a session's terminal output does not count.
+  Watching a session's terminal output does not count, and neither does watching one of its background tasks
+  (`remote-background-task-detail`): reading a task leaves the session's state as it was.
 
 An agent that starts, resumes (including a wake from hibernation) or clears its conversation, and reports only its
 start, has had no turn end, so it SHALL be seen: there is nothing new to see.
@@ -164,6 +165,11 @@ as a complete projection whenever any of them changes.
 
 - **WHEN** an agent session states "waiting for you" and a paired device watches its terminal output
 - **THEN** it still states "waiting for you"
+
+#### Scenario: A background task watch does not clear it
+
+- **WHEN** an agent session states "waiting for you", and a paired device watches one of its background tasks and no conversation
+- **THEN** it still states "waiting for you"; and a turn that ends while only that task watch is held leaves it "waiting for you"
 
 #### Scenario: A started session is not waiting
 

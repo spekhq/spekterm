@@ -45,6 +45,14 @@ export interface FollowerDeps {
    * after the first read and on every change, `null` when it holds no listing. Only a device's watch asks for it.
    */
   onSkills?: (skills: SkillList) => void
+  /** Project a background subagent's own transcript (`project`'s `sidechain`, `remote-background-task-detail` D4). */
+  sidechain?: boolean
+  /**
+   * Told when the transcript cannot be read: an `unavailable` read, no file on the first read, or a file gone after
+   * it was read. Without it those are an empty conversation or silence — right for a session's own conversation,
+   * whose file appears later; a subagent's watch is checked to exist first, so for it each means the content is gone.
+   */
+  onUnreadable?: () => void
 }
 
 function defaultStatSize(target: string): number | null {
@@ -97,8 +105,10 @@ export interface FollowUpdate {
 
 export class TranscriptFollower {
   readonly #sessionId: string
-  readonly #deps: Required<Omit<FollowerDeps, 'onSkills'>>
+  readonly #deps: Required<Omit<FollowerDeps, 'onSkills' | 'sidechain' | 'onUnreadable'>>
   readonly #onSkills: ((skills: SkillList) => void) | undefined
+  readonly #sidechain: boolean
+  readonly #onUnreadable: (() => void) | undefined
   readonly #emit: (update: FollowUpdate) => void
 
   #target: string | null = null
@@ -120,6 +130,8 @@ export class TranscriptFollower {
       exists: deps.exists ?? ((t) => fs.existsSync(t)),
     }
     this.#onSkills = deps.onSkills
+    this.#sidechain = deps.sidechain === true
+    this.#onUnreadable = deps.onUnreadable
   }
 
   get target(): string | null {
@@ -217,6 +229,10 @@ export class TranscriptFollower {
     const target = this.#target
 
     const size = this.#deps.statSize(target)
+    if (size === null && this.#onUnreadable && (initial || this.#attached)) {
+      this.#onUnreadable()
+      return
+    }
     if (size === null) {
       // **尚不存在 ＝ 尚無內容，不是「跟進中」也不是失敗。** agent 在使用者講第一句話之前
       // 不會寫出任何東西，因此這是**每一個新 session 的必經狀態**，不是例外。
@@ -246,6 +262,7 @@ export class TranscriptFollower {
     if (chunk === null) {
       // 讀得到大小卻讀不到內容 —— 權限或 I/O。**明說**，不要靜默呈現為「沒有內容」。
       this.#publish('unavailable', [], false, true)
+      this.#onUnreadable?.()
       return
     }
 
@@ -254,7 +271,9 @@ export class TranscriptFollower {
     // Parsed once, then projected and folded: the listing is not a view event. A first read (a relocation
     // included: `/clear` moves to a transcript with its own listing) starts from no list.
     const records = next.lines.map(parseLine)
-    const events = records.flatMap(project)
+    // Not `flatMap(project)`: that passes the index as the options.
+    const options = { sidechain: this.#sidechain }
+    const events = records.flatMap((record) => project(record, options))
     this.#setSkills(foldSkills(reset || !this.#attached ? null : this.#skills, records))
 
     if (!this.#attached || reset) {

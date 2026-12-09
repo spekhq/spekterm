@@ -261,8 +261,9 @@ needs no running parent.
 
 ### Requirement: A session a paired device is watching counts as displayed
 
-For automatic hibernation, a session whose conversation or terminal a connected paired device is watching
-(see `remote-protocol`) SHALL count as a displayed session. "Watching" here means a remote device's watch.
+For automatic hibernation, a session whose conversation, terminal or one of whose background tasks
+(`remote-background-task-detail`) a connected paired device is watching (see `remote-protocol`) SHALL count as a
+displayed session. "Watching" here means a remote device's watch.
 It is distinct from the desktop conversation view that other scenarios of this capability call "watched". It SHALL therefore not be hibernated
 automatically while watched. A device starting or stopping to watch a session SHALL count as that session
 becoming displayed or ceasing to be displayed, which is activity. Manual hibernation is unaffected.
@@ -279,3 +280,8 @@ threshold passed, because the desktop is not displaying it.
 
 - **WHEN** the device stops watching that session, and the threshold passes again with no activity
 - **THEN** the session is hibernated
+
+#### Scenario: A session whose background task is watched does not hibernate
+
+- **WHEN** automatic hibernation has a threshold of a few seconds, a paired device watches a background task of an idle agent session that the desktop does not display and watches no conversation, and the threshold passes
+- **THEN** the session is still running

@@ -22,6 +22,8 @@ The operations are:
 - uploading an attachment (see `remote-attachments`);
 - reading a file the agent sent to the user (see `remote-sent-files`);
 - reading an image a tool result in the conversation holds (see `remote-result-images`);
+- watching the content of a background task the session's process held — a subagent's conversation or a shell's
+  output —, addressed by its identifier (see `remote-background-task-detail`);
 - watching a session's terminal output, and sending it input;
 - creating a session;
 - waking a dormant session;
@@ -39,9 +41,12 @@ Writing or deleting files, changing settings, reading the Slack configuration, r
 as a file the agent sent to the user, and changing a terminal's size SHALL NOT be operations. The one exception to "writing files" is an uploaded
 attachment. It is written only into the desktop's attachment store, under a name the desktop chooses
 (`remote-attachments`). Closing a session removes that session's attachments, as closing it on the desktop
-does. Besides OpenSpec content and handoff briefs, the only file a device reads is one the session's agent sent
-to the user, addressed by the agent's tool call, whatever it holds (`remote-sent-files`). An image a tool result holds is read
-from the session's transcript, addressed by the result, never from a file (`remote-result-images`). No operation SHALL take a path or a directory from the device.
+does. Besides OpenSpec content, handoff briefs and a background task's content (below), the only file a device reads
+is one the session's agent sent to the user, addressed by the agent's tool call, whatever it holds
+(`remote-sent-files`). An image a tool result holds is read
+from the session's transcript, addressed by the result, never from a file (`remote-result-images`). A background task's
+content is read from where the agent reported it, addressed by the task's identifier, and only for a task the
+session's process held (`remote-background-task-detail`). No operation SHALL take a path or a directory from the device.
 
 #### Scenario: An unknown operation is refused without effect
 
@@ -62,6 +67,11 @@ from the session's transcript, addressed by the result, never from a file (`remo
 
 - **WHEN** a paired device authenticates with a desktop that has this operation
 - **THEN** the answer's list of operations includes reading an image a tool result holds
+
+#### Scenario: The authentication answer lists the task watch
+
+- **WHEN** a paired device authenticates with a desktop that has this operation
+- **THEN** the answer's list of operations includes watching a background task and stopping that watch
 
 ### Requirement: The client and server agree on a protocol version
 

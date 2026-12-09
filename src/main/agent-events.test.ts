@@ -44,6 +44,7 @@ const ev = (name: string, extra: Partial<AgentEvent> = {}): AgentEvent => ({
   backgroundAgentRunning: false,
   backgroundTasks: null,
   trigger: null,
+  taskNotes: [],
   ...extra,
 })
 
@@ -91,12 +92,13 @@ test('payload 以白名單取欄位，絕對路徑不外流（transcript_path �
   assert.ok(parsed)
   assert.deepEqual(Object.keys(parsed).sort(), [
     'agentId', 'answers', 'backgroundAgentRunning', 'backgroundTasks', 'inputHash', 'name', 'notificationType', 'permissionMode', 'plan',
-    'questions', 'runningAgents', 'source', 'toolArg', 'toolName', 'toolUseId', 'transcriptPath', 'trigger',
+    'questions', 'runningAgents', 'source', 'taskNotes', 'toolArg', 'toolName', 'toolUseId', 'transcriptPath', 'trigger',
   ])
+  assert.deepEqual(parsed.taskNotes, [], 'a foreground tool reports no task location')
   // `toolArg` 是**單一辨識參數**，其值本身可能是路徑 —— 那是刻意的（使用者要看得出 agent 在動
   // 哪個檔）。真正必須不外流的是**其餘一切**：工作目錄、暫存目錄、以及參數裡的其他欄位。
   assert.equal(parsed.toolArg, '/home/u/secret/file.ts')
-  const serialized = JSON.stringify({ ...parsed, transcriptPath: undefined, toolArg: undefined })
+  const serialized = JSON.stringify({ ...parsed, transcriptPath: undefined, toolArg: undefined, taskNotes: undefined })
   // The input is kept only as a hash.
   assert.match(parsed.inputHash ?? '', /^[0-9a-f]{32}$/)
   assert.ok(!serialized.includes('/home/u/secret'), serialized)
@@ -872,4 +874,110 @@ test('backgroundChanged reports a change of the list or its order, not an identi
   assert.equal(r.drain().backgroundChanged, true, 'the order changed')
   r.fire({ hook_event_name: 'Stop', background_tasks: [COPIER, { ...SLEEP, description: 'renamed' }] })
   assert.equal(r.drain().backgroundChanged, true, 'a label changed')
+})
+
+// Measured payloads (CLI 2.1.339), paths rewritten (`remote-background-task-detail` D1).
+const T_OLD = '/home/me/.claude/projects/-home-me-repo/bb28d162-b2ac-4244-bf9f-13fbd9dded10.jsonl'
+const T_NEW = '/home/me/.claude/projects/-home-me-repo/f18b2dd1-0a26-43fe-ba7d-f9e2598d8ae8.jsonl'
+const TASKS = '/tmp/claude-1000/-home-me-repo/bb28d162-b2ac-4244-bf9f-13fbd9dded10/tasks'
+const BASH_BG = {
+  session_id: 'bb28d162-b2ac-4244-bf9f-13fbd9dded10',
+  transcript_path: T_OLD,
+  cwd: '/home/me/repo',
+  hook_event_name: 'PostToolUse',
+  tool_name: 'Bash',
+  tool_input: { command: './loop.sh', run_in_background: true },
+  tool_response: {
+    stdout: '', stderr: '', interrupted: false, isImage: false, noOutputExpected: false,
+    backgroundTaskId: 'b01hod87j',
+    backgroundOutputPath: `${TASKS}/b01hod87j.output`,
+  },
+  tool_use_id: 'toolu_01',
+}
+const AGENT_ASYNC = {
+  session_id: 'f18b2dd1-0a26-43fe-ba7d-f9e2598d8ae8',
+  transcript_path: T_NEW,
+  hook_event_name: 'PostToolUse',
+  tool_name: 'Agent',
+  tool_response: {
+    isAsync: true, status: 'async_launched', agentId: 'a96cfc03c9d2d6f3e', description: 'Reply with hi',
+    prompt: 'Reply with the single word hi.', outputFile: `${TASKS}/a96cfc03c9d2d6f3e.output`, canReadOutputFile: true,
+  },
+}
+const MONITOR_POST = {
+  transcript_path: T_OLD,
+  hook_event_name: 'PostToolUse',
+  tool_name: 'Monitor',
+  tool_response: { taskId: 'bjusz16wx', timeoutMs: 30000, persistent: false },
+}
+const SUBAGENT_STOP = {
+  transcript_path: T_NEW,
+  hook_event_name: 'SubagentStop',
+  agent_id: 'a96cfc03c9d2d6f3e',
+  agent_type: 'general-purpose',
+  agent_transcript_path: `${T_NEW.slice(0, -6)}/subagents/agent-a96cfc03c9d2d6f3e.jsonl`,
+  background_tasks: [],
+}
+
+test('a background shell reports its output location and the tasks directory', () => {
+  assert.deepEqual(parseEvent(BASH_BG)?.taskNotes, [
+    { tasksDir: TASKS },
+    { report: { id: 'b01hod87j', kind: 'shell', location: `${TASKS}/b01hod87j.output`, stated: true } },
+  ])
+  const byUser = { ...BASH_BG, tool_response: { ...BASH_BG.tool_response, backgroundedByUser: true } }
+  assert.equal(parseEvent(byUser)?.taskNotes.length, 2, 'a shell the user sent to the background reports the same')
+  const older = { ...BASH_BG, tool_response: { ...BASH_BG.tool_response, backgroundOutputPath: undefined } }
+  assert.deepEqual(parseEvent(older)?.taskNotes, [{ report: { id: 'b01hod87j', kind: 'shell', location: null, stated: false } }], 'before CLI 2.1.334: no location')
+})
+
+test('a background subagent launch is located from its transcript; its outputFile gives only the tasks directory', () => {
+  assert.deepEqual(parseEvent(AGENT_ASYNC)?.taskNotes, [
+    { tasksDir: TASKS },
+    { report: { id: 'a96cfc03c9d2d6f3e', kind: 'agent', location: `${T_NEW.slice(0, -6)}/subagents/agent-a96cfc03c9d2d6f3e.jsonl`, stated: false } },
+  ])
+})
+
+test('a Monitor reports its task id with no location', () => {
+  assert.deepEqual(parseEvent(MONITOR_POST)?.taskNotes, [{ report: { id: 'bjusz16wx', kind: 'shell', location: null, stated: false, monitor: true } }])
+})
+
+test('a SubagentStop states the transcript; a subagent\'s own event derives it', () => {
+  assert.deepEqual(parseEvent(SUBAGENT_STOP)?.taskNotes, [
+    { report: { id: 'a96cfc03c9d2d6f3e', kind: 'agent', location: SUBAGENT_STOP.agent_transcript_path, stated: true } },
+  ])
+  const own = parseEvent({ hook_event_name: 'PreToolUse', transcript_path: T_OLD, agent_id: 'a84d0e1f', tool_name: 'Read', tool_input: {} })
+  assert.deepEqual(own?.taskNotes, [{ report: { id: 'a84d0e1f', kind: 'agent', location: `${T_OLD.slice(0, -6)}/subagents/agent-a84d0e1f.jsonl`, stated: false } }])
+})
+
+test('a Stop\'s listed subagents are derived from its transcript; its subagents and shells in flight are listed', () => {
+  const notes = parseEvent({ hook_event_name: 'Stop', transcript_path: T_NEW, background_tasks: [SUBAGENT, SLEEP] })?.taskNotes
+  assert.deepEqual(notes, [
+    { report: { id: 'sub1', kind: 'agent', location: `${T_NEW.slice(0, -6)}/subagents/agent-sub1.jsonl`, stated: false } },
+    { listed: { id: 'sub1', kind: 'agent' } },
+    { listed: { id: 'sh1', kind: 'shell' } },
+  ])
+  const monitorKind = parseEvent({ hook_event_name: 'Stop', background_tasks: [{ id: 'm1', type: 'monitor', status: 'running' }, { id: 'c1', type: 'shell', status: 'completed' }] })
+  assert.deepEqual(monitorKind?.taskNotes, [], 'a monitor and a finished task are not listed as held')
+})
+
+test('foreground calls and malformed fields report nothing', () => {
+  const none = (raw: Record<string, unknown>) => assert.deepEqual(parseEvent(raw)?.taskNotes, [], JSON.stringify(raw).slice(0, 80))
+  none({ hook_event_name: 'PostToolUse', transcript_path: T_OLD, tool_name: 'Bash', tool_response: { stdout: 'x', stderr: '' } })
+  none({ ...AGENT_ASYNC, tool_response: { ...AGENT_ASYNC.tool_response, isAsync: false } })
+  none({ ...AGENT_ASYNC, tool_response: { ...AGENT_ASYNC.tool_response, isAsync: 'true' } })
+  none({ ...BASH_BG, tool_response: { ...BASH_BG.tool_response, backgroundTaskId: 7 } })
+  none({ ...BASH_BG, hook_event_name: 'PreToolUse' })
+  none({ ...MONITOR_POST, tool_name: 'Bash' })
+  none({ ...MONITOR_POST, tool_response: 'x' })
+  // A relative path is no location.
+  assert.equal((parseEvent({ ...BASH_BG, tool_response: { ...BASH_BG.tool_response, backgroundOutputPath: 'tasks/x.output' } })?.taskNotes[0] as { report: { location: unknown } }).report.location, null)
+  // A derived location needs an id the desktop accepts and a .jsonl transcript.
+  const bad = parseEvent({ hook_event_name: 'PreToolUse', transcript_path: T_OLD, agent_id: '../x', tool_name: 'Read' })?.taskNotes
+  assert.deepEqual(bad, [{ report: { id: '../x', kind: 'agent', location: null, stated: false } }])
+})
+
+test('no task location reaches a background task\'s fields', () => {
+  const tasks = parseEvent({ ...SUBAGENT_STOP, background_tasks: [SLEEP, SUBAGENT] })?.backgroundTasks ?? []
+  for (const task of tasks) assert.deepEqual(Object.keys(task).sort(), ['id', 'kind', 'label'])
+  assert.ok(!JSON.stringify(tasks).includes('/'), 'no path')
 })

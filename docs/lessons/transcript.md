@@ -741,8 +741,48 @@ mapping — a `monitor` is left out (`isBackgroundWork`), so a CLI that starts r
   background work (running/pending + backgrounded)", statuses are `pending | running | completed | failed | killed |
   paused`, and a `workflow` type exists. The SDK's separate background-tasks stream message says to replace the set
   with each payload and to reset it when the CLI process restarts; the hook field is read the same way by analogy.
-- **Still to measure**: whether `/clear` stops background tasks (spekterm keeps the list across it), and whether
-  `pending` ever appears in a hook payload.
+- **`/clear` does not stop background tasks** (measured CLI 2.1.339, below): the CLI keeps running the earlier
+  background shell and keeps listing it in the new conversation's `Stop`. **Still to measure**: whether `pending` ever
+  appears in a hook payload.
+
+### Where a task's content is (`remote-background-task-detail`, CLI 2.1.339, 2026-12-08)
+
+A device opens a background subagent's or shell's content by ids (`tasks.watch`); the desktop finds it from the agent's
+own hook reports, recorded **when they are reported** (`taskNotesOf` in `agent-events.ts`, the task table in
+`agent-wait.ts`). None of this layout is documented by the CLI. **Re-measure after a CLI upgrade**: a moved file or a
+dropped field turns every watch into `NO_TASK`, silently — the list still shows the task.
+
+- **A background shell's output** is `<tmp>/claude-<uid>/<slug>/<sid>/tasks/<task id>.output`, plain text appended
+  while it runs. The CLI adds a line end after an unterminated tail and then `[exited with code N]`, or `[killed]` when
+  the CLI process exits under it. The file **stays** after the task finishes and after the process exits.
+- **Where that is reported**: the `Bash` call's `PostToolUse` `tool_response` carries `backgroundTaskId` and
+  **`backgroundOutputPath`** — since **2.1.334**; 2.1.301–2.1.333 carried only the id (no path in any transcript before
+  2.1.334, one in every one after). A `Bash` the user backgrounds (`backgroundedByUser`) or the CLI backgrounds on a
+  timeout (`timedOutAfterMs`) reports the same way. A subagent's own background shell too, with `agent_id`.
+- **A `Monitor` tool's task** is a `.output` in the same `tasks/` directory; its `PostToolUse` carries only
+  `tool_response.taskId` (no path), so its location is the directory the same process reported for another task plus
+  the id. Its background-list kind is `shell`.
+- **A background subagent's transcript** is `<transcript dir>/<sid>/subagents/agent-<agent id>.jsonl` (+ `.meta.json`).
+  `SubagentStop` carries it as **`agent_transcript_path`**; the `Agent` call's `PostToolUse` (`isAsync`) carries
+  `agentId` and `outputFile`, a symlink in `tasks/` pointing at it. A subagent's own hook events carry its `agent_id`
+  and the **main session's** `transcript_path`, from which the path is derived. Every user and assistant line is
+  `isSidechain: true`; its first user line is a plain string with no `isMeta` — **it is the parent agent's prompt, not
+  the user's**, so the sidechain projection marks every user entry `meta`. Nested subagents' transcripts lie flat in
+  the main session's `subagents/`. **No backgrounded `Agent` result was observed** (only `async_launched` and
+  `completed`); such a subagent is located from its own events or its listing.
+- **The list's held marks come from every listing, not the batch's last**: a subagent listed by one `SubagentStop`
+  and dropped by the next `Stop` in the same drain was held (a probe caught this as `NO_TASK`).
+- **`/clear`**: the session id and transcript change, but the earlier shell's output stays under the **first** session
+  id's `tasks/`, and a shell started **after** `/clear` goes there too — the directory is the process's, not the
+  conversation's. A subagent launched after `/clear` writes its transcript under the **new** id's `subagents/`, while
+  its `outputFile` symlink sits in the process's `tasks/`. **So a location is never derived from the current session
+  id**, and the table survives `SessionStart`.
+- **`--resume <id>`** (a new process): its tasks directory is `<slug>/<id>/tasks/`. **A worktree** (`EnterWorktree`):
+  the transcript moves to the worktree's project directory, the tasks directory keeps the starting directory's slug.
+- **Foreground calls** also write `tasks/<id>.output` and delete it soon after; they are never in the background list
+  — which is why an id must have been listed, not only reported, before it opens.
+- **Content**: of ~1,700 `.output` files on one machine, a few dozen held SGR escapes, one a carriage return, three
+  bytes that are not UTF-8; a dev server's grows without bound — hence 64 KiB windows cut at character boundaries.
 
 ## The status dots read these boundaries (`session-wait-indicator`)
 

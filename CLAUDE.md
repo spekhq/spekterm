@@ -179,7 +179,11 @@ OpenSpec 結構的側欄，讓使用者不必另外開 IDE 就能一邊駕駛 ag
     `<userData>/remote-attachments` under desktop-chosen names; agents read it through an injected `Read` rule.
     The key plans and event orders are measured (`docs/lessons/transcript.md`): re-measure on a CLI upgrade.
   - **A device reads a file only as one an agent's `SendUserFile` call lists, addressed by the call** (`files.read`,
-    `remote-tool-detail`), never by a path; whatever the agent listed is read (the user's decision). **An image a tool
+    `remote-tool-detail`), **or as a background task's content, addressed by the session and a task id its current
+    process listed** (`tasks.watch`, `remote-background-task-detail`: located from the agent's own hook reports, kept
+    in `agent-wait.ts`'s task table, which `/clear` does not reset), never by a path; whatever the agent listed is read
+    (the user's decision). **A task watch is in use but not looking**: its `remote:<conn>:task` key keeps the session
+    from auto-hibernating, and `looked-at.ts` / `conversationWatched` accept only `:conversation`. **An image a tool
     result holds is read from the transcript, addressed by the result and its position** (`images.read`,
     `remote-result-images`), never from a file; the entry's `images`, the index and the read share one reading
     (`resultImagesOf`), so a position cannot name another picture. A tool entry's

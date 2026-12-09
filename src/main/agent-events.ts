@@ -202,6 +202,97 @@ export function isBackgroundWork(task: BackgroundTask): boolean {
   return task.kind !== 'monitor'
 }
 
+/** A task identifier the desktop will use: letters, digits, `_` and `-`, 1 to 64 (`remote-background-task-detail` D2). */
+export const TASK_ID = /^[A-Za-z0-9_-]{1,64}$/
+
+/**
+ * Where a background task's content is, as an event reports it (`remote-background-task-detail` D1). **Internal**: a
+ * location never leaves the main process — not in `BackgroundTask`, the renderer's IPC or a device frame.
+ *
+ * `stated`: the CLI itself named this location (`backgroundOutputPath`, `agent_transcript_path`). A derived one
+ * (a subagent's path from a transcript location) never replaces a stated one. `monitor`: a `Monitor` tool's task,
+ * whose output is `<the process's tasks directory>/<id>.output` (no path reported, measured CLI 2.1.339).
+ */
+export interface TaskReport {
+  id: string
+  kind: 'agent' | 'shell'
+  location: string | null
+  stated: boolean
+  monitor?: true
+}
+
+/**
+ * What an event says about background tasks, in order: a task's location, the tasks directory, or a subagent or shell
+ * a `Stop`/`SubagentStop` lists as in flight. **Every** listing counts, not only the one a batch ends with: a subagent
+ * listed and then stopped within one drain was kept as in flight all the same.
+ */
+export type TaskNote = { report: TaskReport } | { tasksDir: string } | { listed: { id: string; kind: 'agent' | 'shell' } }
+
+/**
+ * A subagent's transcript, derived from a transcript location the agent reported:
+ * `<transcript without .jsonl>/subagents/agent-<id>.jsonl` (measured CLI 2.1.339; nested subagents lie flat there
+ * too). `null` for an id outside `TASK_ID` or a location that is not a `.jsonl` file.
+ */
+export function subagentTranscriptOf(transcriptPath: string | null, id: string): string | null {
+  if (!transcriptPath || !TASK_ID.test(id) || !transcriptPath.endsWith('.jsonl') || !path.isAbsolute(transcriptPath)) return null
+  return path.join(transcriptPath.slice(0, -'.jsonl'.length), 'subagents', `agent-${id}.jsonl`)
+}
+
+function absolute(value: unknown): string | null {
+  const s = str(value)
+  return s !== null && path.isAbsolute(s) ? s : null
+}
+
+/**
+ * The task notes of one event (D1), by white-list. Only these fields are read:
+ *
+ * - `PostToolUse` `tool_response.backgroundTaskId` (+ `backgroundOutputPath`, CLI ≥ 2.1.334): a shell sent to the
+ *   background, by the agent, the user or a timeout;
+ * - `PostToolUse` of `Monitor`, `tool_response.taskId`: a `Monitor` task (no path);
+ * - `PostToolUse` of `Agent` with `tool_response.isAsync === true` and `agentId`: a background subagent's launch
+ *   (its transcript derived from this event's location; `outputFile` gives only the tasks directory — it is a symlink);
+ * - `SubagentStop` `agent_transcript_path`: the subagent's transcript, stated;
+ * - any event's `agent_id`, and a `Stop`/`SubagentStop` list's subagents: a derived transcript, for a subagent with
+ *   no launch reported (one the user sent to the background).
+ */
+function taskNotesOf(o: Record<string, unknown>, name: string, toolName: string | null): TaskNote[] {
+  const notes: TaskNote[] = []
+  const transcriptPath = str(o.transcript_path)
+  const derived = (id: string): void => {
+    notes.push({ report: { id, kind: 'agent', location: subagentTranscriptOf(transcriptPath, id), stated: false } })
+  }
+  const response = o.tool_response !== null && typeof o.tool_response === 'object' ? (o.tool_response as Record<string, unknown>) : null
+  if (name === 'PostToolUse' && response) {
+    const shellId = str(response.backgroundTaskId)
+    if (shellId !== null) {
+      const location = absolute(response.backgroundOutputPath)
+      if (location) notes.push({ tasksDir: path.dirname(location) })
+      notes.push({ report: { id: shellId, kind: 'shell', location, stated: location !== null } })
+    }
+    const monitorId = toolName === 'Monitor' ? str(response.taskId) : null
+    if (monitorId !== null) notes.push({ report: { id: monitorId, kind: 'shell', location: null, stated: false, monitor: true } })
+    const agentId = toolName === 'Agent' && response.isAsync === true ? str(response.agentId) : null
+    if (agentId !== null) {
+      const outputFile = absolute(response.outputFile)
+      if (outputFile) notes.push({ tasksDir: path.dirname(outputFile) })
+      derived(agentId)
+    }
+  }
+  const ownId = str(o.agent_id)
+  if (ownId !== null) {
+    const stated = name === 'SubagentStop' ? absolute(o.agent_transcript_path) : null
+    if (stated) notes.push({ report: { id: ownId, kind: 'agent', location: stated, stated: true } })
+    else derived(ownId)
+  }
+  if (name === 'Stop' || name === 'SubagentStop') {
+    for (const task of backgroundTasks(o.background_tasks) ?? []) {
+      if (task.kind === 'agent') derived(task.id)
+      if (task.kind === 'agent' || task.kind === 'shell') notes.push({ listed: { id: task.id, kind: task.kind } })
+    }
+  }
+  return notes
+}
+
 export interface AgentEvent {
   name: string
   /** agent 自己回報的紀錄位置。定位的**權威來源**（見 `transcript-follow`）。 */
@@ -252,6 +343,8 @@ export interface AgentEvent {
   backgroundTasks: BackgroundTask[] | null
   /** `PreCompact`'s `trigger` (`manual` for the user's `/compact`, `auto`). */
   trigger: string | null
+  /** Where background tasks' content is (`taskNotesOf`). Internal, like `transcriptPath`. */
+  taskNotes: TaskNote[]
 }
 
 function str(value: unknown): string | null {
@@ -378,8 +471,9 @@ function backgroundTasks(tasks: unknown): BackgroundTask[] | null {
  * （紀錄位置、工作目錄、暫存目錄，工具類再加參數裡的檔案路徑）。
  *
  * 黑名單（「複製整則再刪幾個欄位」）會在 agent 新增一個帶路徑的欄位時靜默失效，而失效的徵狀是
- * renderer 拿到一個它沒有詞彙可以表達的位置。**`transcriptPath` 是唯一被保留的路徑，且它
- * SHALL NOT 送往 renderer** —— 它只在主行程內用於定位。
+ * renderer 拿到一個它沒有詞彙可以表達的位置。**`transcriptPath` 與 `taskNotes` 是僅有的被保留的路徑，且它們
+ * SHALL NOT 送往 renderer 或裝置** —— 只在主行程內用於定位（後者是背景工作內容的位置，
+ * `remote-background-task-detail` D1）。
  *
  * The question tool's text, its recorded answers and the plan text are kept as written: they are the agent's
  * own prose, presented as plain text (`agent-event-bridge`, the path rule's scope). The tool input itself is
@@ -412,6 +506,7 @@ export function parseEvent(raw: unknown): AgentEvent | null {
     backgroundAgentRunning: name === 'Stop' && backgroundAgentRunning(o.background_tasks),
     backgroundTasks: name === 'Stop' || name === 'SubagentStop' ? backgroundTasks(o.background_tasks) : null,
     trigger: name === 'PreCompact' ? str(o.trigger) : null,
+    taskNotes: taskNotesOf(o, name, toolName),
   }
 }
 
@@ -611,6 +706,8 @@ export interface DrainResult {
    * from `state`**: a `SubagentStop` moves no wait state.
    */
   backgroundChanged: boolean
+  /** The batch's task notes, in event order (`remote-background-task-detail` D1). */
+  taskNotes: TaskNote[]
   held: HeldWait
 }
 
@@ -802,8 +899,10 @@ export function drainEvents(sessionId: string, held: HeldWait = heldWait(), opti
     choicesRaised: result.choicesRaised,
     finished: result.finished,
     backgroundChanged: JSON.stringify(next.background) !== backgroundBefore,
+    taskNotes,
     held: next,
   })
+  const taskNotes: TaskNote[] = []
   const dir = sessionDir(sessionId)
   if (!dir) return finish(null, 0, false)
 
@@ -839,6 +938,7 @@ export function drainEvents(sessionId: string, held: HeldWait = heldWait(), opti
     if (event.name === 'Stop') turnEnded = true
     if (event.name === 'SessionStart' && event.source !== 'compact') sessionStarted = true
     if (event.transcriptPath) transcriptPath = event.transcriptPath
+    taskNotes.push(...event.taskNotes)
   }
   return finish(transcriptPath, count, turnEnded, sessionStarted)
 }

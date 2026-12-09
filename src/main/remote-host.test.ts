@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
 import { heldWait } from './agent-events'
-import { clearWait, foldDrain } from './agent-wait'
+import { clearWait, foldDrain, resetTasks } from './agent-wait'
 import type { PrefillView } from './intake-prefill'
 import { forgetInput, noteWrite } from './pty-input'
 import { runQueued } from './remote-conversation'
@@ -692,4 +695,67 @@ test('the baseline is read when the answer arrives: a keystroke while it waits i
   await assert.rejects(answered, { code: 'PROMPT_GONE' })
   assert.deepEqual(writes, [])
   clearWait('a')
+})
+
+test('watching a task: D2\'s order of refusals, then the kind, and only a held task of this process', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'host-tasks-')))
+  const tasks = path.join(root, 'sess', 'tasks')
+  fs.mkdirSync(tasks, { recursive: true })
+  for (const id of ['b1', 'w1', 'never', 'unlisted']) fs.writeFileSync(path.join(tasks, `${id}.output`), `${id}\n`)
+  const sessions = {
+    view: () => [
+      { session: { id: 'a', folderId: 'f1', spawnTarget: 'claude', ordinal: 1 }, provisional: false },
+      { session: { id: 'b', folderId: null, spawnTarget: 'shell', ordinal: 2 }, provisional: false },
+      { session: { id: 'c', folderId: 'f1', spawnTarget: 'claude', ordinal: 3 }, provisional: false },
+      { session: { id: 'd', folderId: null, spawnTarget: 'shell', ordinal: 4 }, provisional: false },
+    ],
+    readHandoffBrief: () => null,
+  }
+  const { host: h } = host({ sessions } as never)
+  const code = async (sessionId: string, taskId: string): Promise<string | undefined> => {
+    try {
+      await h.watchTask(sessionId, taskId)
+      return undefined
+    } catch (error) {
+      return (error as { code?: string }).code
+    }
+  }
+  try {
+    foldDrain('a', {
+      held: {
+        ...heldWait('ready'),
+        background: [
+          { id: 'b1', kind: 'shell', label: null },
+          { id: 'w1', kind: 'shell', label: null },
+          { id: 'm1', kind: 'monitor', label: null },
+          { id: 'o1', kind: 'other', label: null },
+        ],
+      },
+      taskNotes: [
+        { tasksDir: tasks },
+        { report: { id: 'b1', kind: 'shell', location: path.join(tasks, 'b1.output'), stated: true } },
+        { report: { id: 'w1', kind: 'shell', location: null, stated: false, monitor: true } },
+        { report: { id: 'unlisted', kind: 'shell', location: path.join(tasks, 'unlisted.output'), stated: true } },
+        { listed: { id: 'b1', kind: 'shell' } },
+        { listed: { id: 'w1', kind: 'shell' } },
+      ],
+      transcriptPath: null, count: 0, turnEnded: false, sessionStarted: false, choicesRaised: [], finished: [], backgroundChanged: false,
+    } as never)
+    assert.equal(await code('zzz', 'b1'), 'NOT_FOUND', 'no session')
+    assert.equal(await code('b', 'b1'), 'NO_CONVERSATION', 'a running shell session')
+    assert.equal(await code('d', 'b1'), 'NO_CONVERSATION', 'a dormant shell session')
+    assert.equal(await code('c', 'b1'), 'NOT_FOUND', 'an agent session with no process')
+    assert.equal(await code('a', 'm1'), 'NO_TASK', 'a monitor')
+    assert.equal(await code('a', 'o1'), 'NO_TASK', 'another kind')
+    assert.equal(await code('a', 'never'), 'NO_TASK', 'never held, though its file is there')
+    assert.equal(await code('a', 'unlisted'), 'NO_TASK', 'reported but never listed')
+    assert.equal((await h.watchTask('a', 'b1')).kind, 'shell')
+    assert.equal((await h.watchTask('a', 'w1')).kind, 'shell', 'a Monitor task, located in the tasks directory')
+    // A heal spawns a new process: its table starts empty (`ipc/terminal.ts`'s `spawned` sink).
+    resetTasks('a')
+    assert.equal(await code('a', 'b1'), 'NO_TASK', 'after a new process')
+  } finally {
+    clearWait('a')
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

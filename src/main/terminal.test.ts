@@ -318,11 +318,18 @@ describe('claude 目標的對話續接', () => {
     // 不寫 transcript —— 於是重建時 --resume 必定失敗。
     const stub = installStubClaude({ resumeFails: true })
     const stale = '55555555-5555-4555-8555-555555555555'
-    service = new TerminalService(lookup([{ id: 'f1', path: repo, status: 'ok' }]), sink())
-
+    const spawns: string[] = []
+    service = new TerminalService(lookup([{ id: 'f1', path: repo, status: 'ok' }]), {
+      ...sink(),
+      spawned: (id) => spawns.push(id),
+    })
     const { sessionId } = await service.create('f1', 'claude', { resumeConversationId: stale })
 
     await waitFor(() => conversations.length === 1, { label: '自癒回報新的對話識別碼' })
+    // A heal spawns a new process and must say so: `ipc/terminal.ts` resets the background task table there, since a
+    // heal never reaches `exit` (`remote-background-task-detail` D1).
+    await waitFor(() => spawns.length === 2, { label: 'the heal reports its spawn' })
+    assert.deepEqual(spawns, [sessionId, sessionId])
     const healed = conversations[0].conversationId
 
     assert.equal(conversations[0].sessionId, sessionId, 'session 的身分不變')

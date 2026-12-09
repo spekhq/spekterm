@@ -51,6 +51,12 @@ test('a conversation watch is looking; a terminal watch is not', () => {
   assert.equal(lookedAt.displayedInFocus('c'), false, 'the desktop half alone does not count a device')
 })
 
+test('a background task watch is not looking (remote-background-task-detail)', () => {
+  const { looked, lookedAt } = setup()
+  lookedAt.remoteWatched('remote:1:task', 'c')
+  assert.deepEqual(looked, [], 'starting a task watch does not mark the session seen')
+})
+
 test('focusing a window that displays nothing looks at nothing', () => {
   const { looked, lookedAt } = setup()
   lookedAt.windowFocused(1)

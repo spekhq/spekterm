@@ -5,6 +5,7 @@ import { type AgentStatus, readAgentStatus } from './agent-status'
 import {
   backgroundOf,
   dismissRequest,
+  heldTaskOf,
   lastTranscriptPathOf,
   markAnswered,
   openRequestsOf,
@@ -43,6 +44,7 @@ import { RemoteError, type ErrorCode } from './remote-frames'
 import { remoteChange, remoteChanges, remoteSpec, remoteSpecs } from './remote-openspec'
 import { readResultImage, ResultImageIndex } from './remote-result-images'
 import { readChunk, SentFileIndex, type SentFileFs } from './remote-sent-files'
+import { checkTaskLocation, followShellOutput, followSubagent, type TaskFollowDeps, type TaskFs } from './remote-tasks'
 import { transcriptPathFor } from './transcript-follow'
 import type { TranscriptFs } from './transcript-line-index'
 import type { RemoteOutput } from './remote-output'
@@ -112,6 +114,9 @@ export interface HostDeps {
   armModel?: (sessionId: string, name: string) => boolean
   /** File access for sent files (`remote-sent-files.ts`); injected for tests. */
   sentFiles?: SentFileFs
+  /** A background task's content (`remote-tasks.ts`); injected in tests. */
+  taskFs?: TaskFs
+  taskFollow?: TaskFollowDeps
   /** File access for reading result images from transcripts (`remote-result-images.ts`); injected for tests. */
   resultImages?: TranscriptFs
   /** The session's current transcript, as the follower finds it; injected for tests. */
@@ -538,5 +543,25 @@ export function createRemoteHost(deps: HostDeps): RemoteHost {
     watchAttention: (after, listener) => deps.attention.watch(after, listener),
 
     setWatched: (watchKey, sessionId) => deps.setRemoteWatched(watchKey, sessionId),
+
+    async watchTask(sessionId, taskId) {
+      // `remote-background-task-detail` D2's order, as `followConversation`'s.
+      const session = record(sessionId)
+      if (!session) throw new RemoteError('NOT_FOUND', `no session ${sessionId}`)
+      if (session.spawnTarget === 'shell') throw new RemoteError('NO_CONVERSATION', 'this session has no conversation (a shell)')
+      if (!service()?.liveSessionIds().includes(sessionId)) throw new RemoteError('NOT_FOUND', `session ${sessionId} has no running process`)
+      const noTask = () => new RemoteError('NO_TASK', 'no background subagent or shell of this process can be opened by that id')
+      const held = heldTaskOf(sessionId, taskId)
+      if (!held) throw noTask()
+      if (!(await checkTaskLocation(held.kind, taskId, held.location, deps.taskFs))) throw noTask()
+      const follow = { ...deps.taskFollow, ...(deps.taskFs ? { fs: deps.taskFs } : {}) }
+      return {
+        kind: held.kind,
+        start: (sink, afterOffset) =>
+          held.kind === 'shell'
+            ? followShellOutput(sessionId, held.location, afterOffset, sink, follow)
+            : followSubagent(sessionId, held.location, sink, follow),
+      }
+    },
   }
 }

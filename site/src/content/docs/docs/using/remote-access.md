@@ -31,8 +31,9 @@ A paired phone can do what you can do in a session: read your agents and shells,
 Agents have a shell, so treat a paired phone like your keyboard. The phone cannot edit files outside a
 session, change settings, or see your Slack connection or any credential. The only files it can put on your
 computer are attachments, and only into spekterm's own data folder, under names spekterm chooses. The only
-files it can read, besides your OpenSpec changes, are the ones an agent sent you: whatever the agent sent,
-the phone can open. Images in a conversation are read from the conversation's record, never from a file.
+files it can read, besides your OpenSpec changes, are the ones an agent sent you — whatever the agent sent,
+the phone can open — and the output or record of an agent's background work (below). Images in a conversation
+are read from the conversation's record, never from a file.
 
 ### Background work
 
@@ -44,6 +45,13 @@ for the session (such as an artifact's live updates) is not counted as backgroun
 such a session from the phone ends its background work too: it is idle, so the phone is not warned that it is
 busy. The list is what the agent last reported. It is updated when the agent's turn ends and when
 one of its subagents stops, and it is cleared when the session's process ends.
+
+Tap a background subagent or command to open it: a subagent shows its own conversation, a command its output,
+and both follow along as they grow. A long output opens at its last part. Background work the agent has
+listed stays readable after it finishes, as long as the session keeps running, so a finished test run still
+shows how it ended. A subscription or a workflow cannot be opened. Watching background work does not count
+as looking at the session — an agent that is waiting for you still shows as waiting — but it does count as
+using it: the session is not hibernated automatically while you watch.
 
 ### Hibernating and closing from the phone
 

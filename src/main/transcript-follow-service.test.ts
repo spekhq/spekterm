@@ -7,7 +7,7 @@ import { TranscriptFollower, type FollowUpdate } from './transcript-follow-servi
 import type { SkillList } from './transcript-skills'
 
 /** 假 watcher：記下建立參數，並讓測試自己觸發事件。 */
-function harness(onSkills?: (skills: SkillList) => void) {
+function harness(onSkills?: (skills: SkillList) => void, extra: { sidechain?: boolean; onUnreadable?: () => void } = {}) {
   const files = new Map<string, string>()
   /** 存在的目錄。預設全部存在 —— 只有明確測試「尚不存在」的案例才會限制它。 */
   const exists = new Set<string>()
@@ -40,6 +40,7 @@ function harness(onSkills?: (skills: SkillList) => void) {
     // 目錄的存在性：`exists` 為空 ⇒ 一律視為存在（多數測試不在乎這件事）。
     exists: (t) => files.has(t) || exists.size === 0 || exists.has(t),
     onSkills,
+    ...extra,
   })
   return { files, watchers, updates, closed, exists, follower }
 }
@@ -276,4 +277,53 @@ test('a transcript that does not exist yet reports no list once', () => {
   h.follower.relocate('/p/proj/new.jsonl')
   h.follower.poll()
   assert.deepEqual(reports, [null])
+})
+
+// A background subagent's follow (`remote-background-task-detail` D4).
+const side = (uuid: string, text: string) =>
+  `${JSON.stringify({ type: 'user', isSidechain: true, uuid, timestamp: '2026-12-08T00:00:00.000Z', message: { role: 'user', content: text } })}\n`
+
+test('a sidechain follower delivers the subagent\'s records as not typed by the user', () => {
+  const h = harness(undefined, { sidechain: true })
+  h.files.set('/p/proj/s/subagents/agent-a1.jsonl', side('u1', 'do it'))
+  h.follower.relocate('/p/proj/s/subagents/agent-a1.jsonl')
+  assert.deepEqual(h.updates.at(-1)?.events.map((e) => (e.kind === 'user' ? [e.uuid, e.meta] : null)), [['u1', true]])
+  const plain = harness()
+  plain.files.set('/p/proj/a.jsonl', side('u1', 'do it'))
+  plain.follower.relocate('/p/proj/a.jsonl')
+  assert.deepEqual(plain.updates.at(-1)?.events, [], 'the default follower still drops a sidechain record')
+})
+
+test('a follower with an unreadable callback reports a missing, vanished or unreadable transcript', () => {
+  let told = 0
+  const missing = harness(undefined, { onUnreadable: () => (told += 1) })
+  missing.follower.relocate('/p/proj/gone.jsonl')
+  assert.equal(told, 1, 'no file on the first read')
+  assert.equal(missing.updates.length, 0, 'and not an empty conversation')
+
+  told = 0
+  const vanished = harness(undefined, { onUnreadable: () => (told += 1) })
+  vanished.files.set('/p/proj/a.jsonl', rec('u1', 'one'))
+  vanished.follower.relocate('/p/proj/a.jsonl')
+  assert.equal(told, 0)
+  vanished.files.delete('/p/proj/a.jsonl')
+  vanished.watchers[1].fire()
+  assert.equal(told, 1, 'gone after it was read')
+
+  told = 0
+  const updates: FollowUpdate[] = []
+  const unreadable = new TranscriptFollower('s1', (u) => updates.push(u), {
+    makeWatcher: () => ({ on: () => undefined, close: async () => undefined }) as unknown as FSWatcher,
+    statSize: () => 42,
+    readRange: () => null,
+    exists: () => true,
+    onUnreadable: () => (told += 1),
+  })
+  unreadable.relocate('/p/proj/a.jsonl')
+  assert.equal(told, 1, 'an unavailable read')
+
+  // Without the callback, a missing file is still "nothing yet" (a session's own conversation).
+  const own = harness()
+  own.follower.relocate('/p/proj/none.jsonl')
+  assert.equal(own.updates.at(-1)?.status, 'ok')
 })

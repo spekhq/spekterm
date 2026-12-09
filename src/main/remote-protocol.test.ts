@@ -482,3 +482,111 @@ test('conversation.setModel writes /model <name> as a reply and refuses a name o
   assert.equal(replies.length, before, 'nothing is written for a refused name')
   assert.ok(operationNames().includes('conversation.setModel'), 'listed in the authentication answer’s operations')
 })
+
+// `remote-background-task-detail` D2, D6.
+function taskHost(): {
+  host: RemoteHost
+  watched: [string, string | null][]
+  sinks: Map<string, import('./remote-tasks').TaskSink>
+  stopped: string[]
+  refuse: Map<string, string>
+} {
+  const watched: [string, string | null][] = []
+  const sinks = new Map<string, import('./remote-tasks').TaskSink>()
+  const stopped: string[] = []
+  const refuse = new Map<string, string>()
+  const host = {
+    setWatched: (key: string, sessionId: string | null) => void watched.push([key, sessionId]),
+    followConversation: () => ({ stop: () => void stopped.push('conversation') }),
+    watchTask: async (sessionId: string, taskId: string) => {
+      const code = refuse.get(taskId)
+      if (code) throw new RemoteError(code as never, 'refused')
+      return {
+        kind: taskId.startsWith('a') ? ('agent' as const) : ('shell' as const),
+        start: (sink: import('./remote-tasks').TaskSink, afterOffset?: number) => {
+          sinks.set(taskId, sink)
+          if (taskId.startsWith('b')) sink.output({ offset: afterOffset ?? 0, next: afterOffset ?? 0, data: '', truncated: false, reset: afterOffset === undefined })
+          return { stop: () => void stopped.push(`${sessionId}/${taskId}`) }
+        },
+      }
+    },
+  } as Partial<RemoteHost> as RemoteHost
+  return { host, watched, sinks, stopped, refuse }
+}
+
+const kinds = (conn: ReturnType<typeof connection>, k: string) => conn.frames.filter((frame) => frame.k === k).map((frame) => frame.d)
+
+test('tasks.watch answers the kind; an event before the answer arrives; the watch key is the task key', async () => {
+  const t = taskHost()
+  const conn = connection()
+  const session = openRemoteSession(t.host, conn)
+  const answer = await call(session, conn, 'tasks.watch', { sessionId: 's1', taskId: 'b1', afterOffset: 4 })
+  assert.deepEqual(answer.r, { sessionId: 's1', taskId: 'b1', kind: 'shell' })
+  const outputAt = conn.frames.findIndex((frame) => frame.k === 'tasks.output')
+  const answerAt = conn.frames.findIndex((frame) => frame.ok === true)
+  assert.ok(outputAt >= 0 && outputAt < answerAt, 'its first event came before the answer')
+  assert.deepEqual(kinds(conn, 'tasks.output'), [{ sessionId: 's1', taskId: 'b1', offset: 4, next: 4, data: '', truncated: false, reset: false }])
+  assert.deepEqual(t.watched.at(-1), ['remote:7:task', 's1'])
+  assert.ok(!t.watched.some(([key, id]) => key.endsWith(':conversation') && id !== null), 'never the conversation key')
+})
+
+test('tasks.watch checks its parameters', async () => {
+  const t = taskHost()
+  const conn = connection()
+  const session = openRemoteSession(t.host, conn)
+  for (const p of [{ sessionId: 's1' }, { taskId: 'b1' }, { sessionId: 's1', taskId: 'b1', afterOffset: -1 }, { sessionId: 's1', taskId: 'b1', afterUuid: 7 }]) {
+    assert.equal((await call(session, conn, 'tasks.watch', p)).e?.code, 'BAD_PARAMS', JSON.stringify(p))
+  }
+})
+
+test('a second task watch stops the first without an end; a refused one leaves it running', async () => {
+  const t = taskHost()
+  const conn = connection()
+  const session = openRemoteSession(t.host, conn)
+  await call(session, conn, 'tasks.watch', { sessionId: 's1', taskId: 'b1' })
+  t.refuse.set('b9', 'NO_TASK')
+  assert.equal((await call(session, conn, 'tasks.watch', { sessionId: 's1', taskId: 'b9' })).e?.code, 'NO_TASK')
+  assert.deepEqual(t.stopped, [], 'the refused watch did not replace it')
+  t.sinks.get('b1')!.output({ offset: 0, next: 3, data: 'ok\n', truncated: false, reset: false })
+  assert.equal(kinds(conn, 'tasks.output').length, 2, 'still delivering')
+  await call(session, conn, 'tasks.watch', { sessionId: 's1', taskId: 'a1' })
+  assert.deepEqual(t.stopped, ['s1/b1'])
+  assert.deepEqual(kinds(conn, 'tasks.ended'), [])
+  t.sinks.get('b1')!.output({ offset: 3, next: 6, data: 'no\n', truncated: false, reset: false })
+  assert.equal(kinds(conn, 'tasks.output').length, 2, 'the stopped watch sends nothing')
+})
+
+test('a subagent watch resumes from afterUuid; unwatching the task leaves the conversation watch', async () => {
+  const t = taskHost()
+  const conn = connection()
+  const session = openRemoteSession(t.host, conn)
+  await call(session, conn, 'conversation.watch', { sessionId: 's1' })
+  await call(session, conn, 'tasks.watch', { sessionId: 's1', taskId: 'a1', afterUuid: 'u1' })
+  const event = (uuid: string) => ({ kind: 'text' as const, uuid, at: 0, text: uuid })
+  t.sinks.get('a1')!.update({ sessionId: 's1', status: 'ok', events: [event('u1'), event('u2')], truncated: false, reset: true })
+  assert.deepEqual(kinds(conn, 'tasks.update'), [{ sessionId: 's1', taskId: 'a1', events: [event('u2')], truncated: false, reset: false }])
+  await call(session, conn, 'tasks.unwatch')
+  assert.deepEqual(t.stopped, ['s1/a1'], 'the conversation watch is untouched')
+  assert.deepEqual(t.watched.at(-1), ['remote:7:task', null])
+})
+
+test('a task watch ends with its session (with how), the window, or its content', async () => {
+  const t = taskHost()
+  const conn = connection()
+  const session = openRemoteSession(t.host, conn)
+  await call(session, conn, 'tasks.watch', { sessionId: 's1', taskId: 'b1' })
+  session.sessionEnded('s2', 'closed')
+  assert.deepEqual(kinds(conn, 'tasks.ended'), [])
+  session.sessionEnded('s1', 'hibernated')
+  assert.deepEqual(kinds(conn, 'tasks.ended'), [{ sessionId: 's1', taskId: 'b1', reason: 'hibernated' }])
+  assert.deepEqual(t.watched.at(-1), ['remote:7:task', null], 'no longer displayed')
+
+  await call(session, conn, 'tasks.watch', { sessionId: 's1', taskId: 'b2' })
+  session.windowGone()
+  assert.deepEqual(kinds(conn, 'tasks.ended').at(-1), { sessionId: 's1', taskId: 'b2', reason: 'window' })
+
+  await call(session, conn, 'tasks.watch', { sessionId: 's1', taskId: 'b3' })
+  t.sinks.get('b3')!.gone()
+  assert.deepEqual(kinds(conn, 'tasks.ended').at(-1), { sessionId: 's1', taskId: 'b3', reason: 'gone' })
+  assert.deepEqual(t.watched.at(-1), ['remote:7:task', null])
+})

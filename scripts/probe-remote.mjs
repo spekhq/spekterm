@@ -18,7 +18,7 @@
  *   the gap; the unit test with the focus source injected carries the rule.
  */
 import { execFileSync, spawn } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { connect as netConnect, createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -2799,6 +2799,265 @@ async function runBackground(_mode, _config, context) {
   await app.close()
 }
 
+/**
+ * remote-background-task-detail: a device opens a background shell's output and a background subagent's conversation,
+ * driven by fired hook events and fixture files (no real agent). The task ids, kinds and locations are the shapes CLI
+ * 2.1.339 reports (`backgroundOutputPath`, `isAsync` + `agentId`, `agent_transcript_path`).
+ *
+ * Control groups (run by hand, each turning the named assertion red; `remote-background-task-detail` tasks 4.3):
+ * - serve watches from the kept list only (`heldTaskOf` checks the current background list) → "a finished shell
+ *   still opens, resumed from the device's position";
+ * - serve any reported id (`held` ignored) → "an id reported but never listed is refused";
+ * - locate every id as `<tasks directory>/<id>.output` → "an id never reported nor listed is refused";
+ * - `LookedAt.remoteWatched` accepting the `:task` key → "starting a task watch does not mark the session seen";
+ * - `HibernationTracker.conversationWatched` accepting it → "a turn end while only a task watch is held is not seen";
+ * - drop the boundary cut (`boundaryLength` returns the end) → "a character split across two writes arrives whole".
+ */
+async function runTaskDetail(_mode, _config, context) {
+  if (context.app) await context.app.close()
+  const repos = makeRepos()
+  const profile = seedProfile(repos, { remote: { enabled: true, port: LISTEN_A } })
+  const { app } = await start(context, profile)
+  const paired = await phone(app)
+  const { client } = paired
+  const operations = paired.response.r?.operations ?? []
+  check(results, 'the authentication answer lists the task watch', operations.includes('tasks.watch') && operations.includes('tasks.unwatch'), JSON.stringify(operations))
+
+  // Created from the device in G: no window displays it, so its turn ends stay unseen until something looks.
+  const S = (await remoteCreate(client, 'g', 'claude')).r?.sessionId
+  const SHELL = (await remoteCreate(client, 'g', 'shell')).r?.sessionId
+  const sessionOf = async () => (await list(client)).sessions.find((s) => s.id === S)
+  await pollFor({ read: async () => (await sessionOf())?.wait, settled: (w) => w === 'ready', timeoutMs: 20_000, label: 'S ready' })
+  // The window shows another session, so S's turn ends are nobody's to see (as `runSeen` arranges it).
+  await selectFolder(app, repos.names.f)
+  await desktopCreate(app, 'shell')
+  await sleep(1_000)
+
+  const root = mkTemp('spekterm-remote-tasks-')
+  const tasks = join(root, 'tmp', 'sess-1', 'tasks')
+  const transcript = join(root, 'projects', 'sess-1.jsonl')
+  const subagents = join(root, 'projects', 'elsewhere', 'subagents')
+  mkdirSync(tasks, { recursive: true })
+  mkdirSync(subagents, { recursive: true })
+  const out = (id) => join(tasks, `${id}.output`)
+  for (const id of ['b1', 'never', 'unl']) writeFileSync(out(id), `${id} line one\n`)
+  writeFileSync(join(root, 'outside.output'), 'outside\n')
+  symlinkSync(join(root, 'outside.output'), out('sym'))
+  const shell = (id) => ({ id, type: 'shell', status: 'running', command: `./run ${id}` })
+  const reportShell = (id) =>
+    fireEvent(profile, S, {
+      hook_event_name: 'PostToolUse', transcript_path: transcript, tool_name: 'Bash',
+      tool_response: { stdout: '', stderr: '', backgroundTaskId: id, backgroundOutputPath: out(id) },
+    })
+  const stop = (list) => fireEvent(profile, S, { hook_event_name: 'Stop', transcript_path: transcript, background_tasks: list })
+  const outputs = (from) => client.events.slice(from).filter((e) => e.k === 'tasks.output' && e.d.taskId === 'b1').map((e) => e.d)
+
+  // ── a turn ends unseen, with a background shell (and a monitor, and a symlinked output) listed ──
+  let from = client.events.length
+  fireEvent(profile, S, { hook_event_name: 'UserPromptSubmit', transcript_path: transcript, prompt: 'run it' })
+  // A turn the desktop saw working: a prompt and its turn end drained together are no unseen turn end.
+  await client.waitEvent('sessions.changed', { from, match: (d) => d.sessions.find((s) => s.id === S)?.wait === 'busy', timeoutMs: 10_000, label: 'S working' })
+  reportShell('b1')
+  reportShell('unl')
+  reportShell('sym')
+  // No monitor here: a running task that is not a shell holds the turn open (`agent-session-control` D3).
+  stop([shell('b1'), shell('sym')])
+  const listed = await client.waitEvent('sessions.changed', {
+    from,
+    match: (d) => d.sessions.find((s) => s.id === S)?.background?.some((t) => t.id === 'b1') && d.sessions.find((s) => s.id === S)?.seen === false,
+    timeoutMs: 15_000,
+    label: 'b1 listed, S unseen',
+  })
+  check(
+    results,
+    'prerequisite: the shell is listed and S is not seen',
+    Boolean(listed),
+    JSON.stringify(
+      client.events
+        .slice(from)
+        .filter((e) => e.k === 'sessions.changed')
+        .map((e) => e.d.sessions.find((s) => s.id === S))
+        .map((s) => [s?.wait, s?.seen, (s?.background ?? []).map((t) => t.id).join('+')]),
+    ),
+  )
+
+  // ── open it ──
+  from = client.events.length
+  const watch = await call(client, 'tasks.watch', { sessionId: S, taskId: 'b1' })
+  const first = await client.waitEvent('tasks.output', { from, match: (d) => d.taskId === 'b1', timeoutMs: 10_000, label: 'the first output' })
+  check(
+    results,
+    'a listed background shell opens as a shell and delivers its output',
+    watch.r?.kind === 'shell' && first?.d.data === 'b1 line one\n' && first?.d.offset === 0 && first?.d.reset === true,
+    JSON.stringify({ answer: watch.r ?? watch.e, first: first?.d }),
+  )
+  await sleep(1_500)
+  const stillUnseen = await sessionOf()
+  check(results, 'starting a task watch does not mark the session seen', stillUnseen?.seen === false, JSON.stringify(stillUnseen))
+
+  // ── growing output, in order; a character split across two writes ──
+  from = client.events.length
+  appendFileSync(out('b1'), 'line two\n')
+  const grown = await client.waitEvent('tasks.output', { from, match: (d) => d.data.includes('line two'), timeoutMs: 10_000, label: 'line two' })
+  check(results, 'output that grows arrives where the last delivery ended', grown?.d.offset === first?.d.next && grown?.d.reset === false, JSON.stringify(grown?.d))
+  from = client.events.length
+  const word = Buffer.from('測試\n')
+  appendFileSync(out('b1'), word.subarray(0, 4))
+  await sleep(1_200)
+  appendFileSync(out('b1'), word.subarray(4))
+  await client.waitEvent('tasks.output', { from, match: (d) => d.data.includes('\n'), timeoutMs: 10_000, label: 'the rest of the word' })
+  const pieces = outputs(from)
+  check(
+    results,
+    'a character split across two writes arrives whole',
+    pieces.map((p) => p.data).join('') === '測試\n' && !pieces.some((p) => p.data.includes('�')) && pieces.every((p, i) => i === 0 || p.offset === pieces[i - 1].next),
+    JSON.stringify(pieces),
+  )
+
+  // ── a turn that ends while only the task watch is held stays unseen ──
+  from = client.events.length
+  fireEvent(profile, S, { hook_event_name: 'UserPromptSubmit', transcript_path: transcript, prompt: 'again' })
+  const busy = await client.waitEvent('sessions.changed', { from, match: (d) => d.sessions.find((s) => s.id === S)?.wait === 'busy', timeoutMs: 10_000, label: 'busy' })
+  stop([shell('b1'), shell('sym')])
+  const ready = busy
+    ? await client.waitEvent('sessions.changed', { from: client.events.indexOf(busy) + 1, match: (d) => d.sessions.find((s) => s.id === S)?.wait === 'ready', timeoutMs: 15_000, label: 'ready again' })
+    : null
+  check(
+    results,
+    'a turn end while only a task watch is held is not seen',
+    Boolean(busy) && ready?.d.sessions.find((s) => s.id === S)?.seen === false,
+    JSON.stringify(ready?.d.sessions.find((s) => s.id === S) ?? null),
+  )
+
+  // ── the shell finishes: no end of the watch, and its last line arrives ──
+  from = client.events.length
+  const exitAt = Buffer.byteLength(readFileSync(out('b1')))
+  appendFileSync(out('b1'), '[exited with code 0]\n')
+  stop([shell('sym')])
+  const last = await client.waitEvent('tasks.output', { from, match: (d) => d.data.includes('[exited with code 0]'), timeoutMs: 10_000, label: 'the last line' })
+  await sleep(1_500)
+  const ended = client.events.slice(from).filter((e) => e.k === 'tasks.ended')
+  check(results, 'a finished shell keeps its watch and delivers its last line', Boolean(last) && ended.length === 0, JSON.stringify({ last: last?.d, ended }))
+
+  // ── a resume after it finished: only what follows the position ──
+  from = client.events.length
+  const resumed = await call(client, 'tasks.watch', { sessionId: S, taskId: 'b1', afterOffset: exitAt })
+  const resumedFirst = await client.waitEvent('tasks.output', { from, match: (d) => d.taskId === 'b1', timeoutMs: 10_000, label: 'resumed' })
+  check(
+    results,
+    'a finished shell still opens, resumed from the device\'s position',
+    resumed.ok === true && resumedFirst?.d.offset === exitAt && resumedFirst?.d.data === '[exited with code 0]\n' && resumedFirst?.d.reset === false,
+    JSON.stringify({ answer: resumed.r ?? resumed.e, first: resumedFirst?.d }),
+  )
+
+  // ── refusals: never held, reported but never listed, a monitor, a symlink, a shell session ──
+  const monitorStop = stop([shell('sym'), { id: 'm1', type: 'monitor', status: 'running', description: 'live updates' }])
+  await pollFor({ read: () => !existsSync(monitorStop), settled: Boolean, timeoutMs: 10_000, label: 'the monitor listed' })
+  const codeOf = async (p) => (await call(client, 'tasks.watch', p)).e?.code
+  const refusals = {
+    never: await codeOf({ sessionId: S, taskId: 'never' }),
+    unlisted: await codeOf({ sessionId: S, taskId: 'unl' }),
+    monitor: await codeOf({ sessionId: S, taskId: 'm1' }),
+    symlink: await codeOf({ sessionId: S, taskId: 'sym' }),
+    shellSession: await codeOf({ sessionId: SHELL, taskId: 'b1' }),
+  }
+  check(results, 'an id never reported nor listed is refused, though its output file is there', refusals.never === 'NO_TASK', JSON.stringify(refusals))
+  check(results, 'an id reported but never listed is refused', refusals.unlisted === 'NO_TASK', JSON.stringify(refusals))
+  check(results, 'a monitor is refused', refusals.monitor === 'NO_TASK', JSON.stringify(refusals))
+  check(results, 'a symlinked output is refused', refusals.symlink === 'NO_TASK', JSON.stringify(refusals))
+  check(results, 'a shell session has no tasks', refusals.shellSession === 'NO_CONVERSATION', JSON.stringify(refusals))
+
+  // ── a subagent: launched (derived location, which does not exist), then its completion states the real one ──
+  const subFile = join(subagents, 'agent-a1sub.jsonl')
+  const line = (o) => `${JSON.stringify({ isSidechain: true, agentId: 'a1sub', timestamp: '2026-12-08T00:00:00.000Z', cwd: root, ...o })}\n`
+  writeFileSync(
+    subFile,
+    line({ type: 'user', uuid: 'sub-u1', message: { role: 'user', content: 'Count the files' } }) +
+      line({ type: 'assistant', uuid: 'sub-a1', message: { content: [{ type: 'text', text: 'SUB-REPLY-ONE' }] } }),
+  )
+  fireEvent(profile, S, {
+    hook_event_name: 'PostToolUse', transcript_path: transcript, tool_name: 'Agent',
+    tool_response: { isAsync: true, status: 'async_launched', agentId: 'a1sub', outputFile: join(tasks, 'a1sub.output') },
+  })
+  stop([{ id: 'a1sub', type: 'subagent', status: 'running', description: 'Count files' }, shell('sym')])
+  const subStop = fireEvent(profile, S, { hook_event_name: 'SubagentStop', transcript_path: transcript, agent_id: 'a1sub', agent_transcript_path: subFile, background_tasks: [shell('sym')] })
+  await pollFor({ read: () => !existsSync(subStop), settled: Boolean, timeoutMs: 10_000, label: 'the SubagentStop drained' })
+  await call(client, 'conversation.watch', { sessionId: S })
+  from = client.events.length
+  const subWatch = await call(client, 'tasks.watch', { sessionId: S, taskId: 'a1sub' })
+  const subFirst = await client.waitEvent('tasks.update', { from, match: (d) => d.taskId === 'a1sub', timeoutMs: 10_000, label: 'the subagent entries' })
+  const prompt = subFirst?.d.events.find((e) => e.uuid === 'sub-u1')
+  check(
+    results,
+    "a paused subagent opens as an agent, at its completion's transcript, its prompt not the user's",
+    subWatch.r?.kind === 'agent' && subFirst?.d.reset === true && prompt?.kind === 'user' && prompt.meta === true && JSON.stringify(subFirst.d.events).includes('SUB-REPLY-ONE'),
+    JSON.stringify({ answer: subWatch.r ?? subWatch.e, first: subFirst?.d }),
+  )
+  from = client.events.length
+  appendFileSync(subFile, line({ type: 'assistant', uuid: 'sub-a2', message: { content: [{ type: 'text', text: 'SUB-REPLY-TWO' }] } }))
+  const subNext = await client.waitEvent('tasks.update', { from, match: (d) => JSON.stringify(d.events).includes('SUB-REPLY-TWO'), timeoutMs: 10_000, label: 'the next entry' })
+  await sleep(800)
+  const leaked = client.events.filter((e) => e.k === 'conversation.update' && JSON.stringify(e.d.events).includes('SUB-REPLY'))
+  check(results, "the subagent's entries arrive on its watch, never in S's conversation", subNext?.d.reset === false && leaked.length === 0, JSON.stringify({ next: subNext?.d, leaked: leaked.length }))
+  await call(client, 'conversation.unwatch')
+
+  // ── /clear keeps the table ──
+  const clearFile = fireEvent(profile, S, { hook_event_name: 'SessionStart', source: 'clear', transcript_path: join(root, 'projects', 'sess-2.jsonl') })
+  await pollFor({ read: () => !existsSync(clearFile), settled: Boolean, timeoutMs: 10_000, label: 'the SessionStart drained' })
+  const afterClear = await call(client, 'tasks.watch', { sessionId: S, taskId: 'b1' })
+  check(results, 'a shell reported before a cleared conversation still opens', afterClear.r?.kind === 'shell', JSON.stringify(afterClear.r ?? afterClear.e))
+
+  // ── removed content ends the watch as gone ──
+  from = client.events.length
+  rmSync(out('b1'))
+  const gone = await client.waitEvent('tasks.ended', { from, match: (d) => d.taskId === 'b1', timeoutMs: 10_000, label: 'gone' })
+  check(results, 'a removed output ends the task watch as gone', gone?.d.reason === 'gone', JSON.stringify(gone?.d))
+
+  // ── hibernating S ends the task watch ──
+  await call(client, 'tasks.watch', { sessionId: S, taskId: 'a1sub' })
+  from = client.events.length
+  await call(client, 'sessions.hibernate', { sessionId: S, force: true })
+  const hibernated = await client.waitEvent('tasks.ended', { from, match: (d) => d.taskId === 'a1sub', timeoutMs: 15_000, label: 'ended by hibernation' })
+  check(results, 'hibernating the session ends the task watch', hibernated?.d.reason === 'hibernated', JSON.stringify(hibernated?.d))
+  await app.close()
+}
+
+/** remote-background-task-detail: a task watch keeps its session in use for automatic hibernation. */
+async function runTaskDetailInUse(_mode, _config, context) {
+  if (context.app) await context.app.close()
+  const repos = makeRepos()
+  const THRESHOLD_S = 4
+  const profile = seedProfile(repos, { remote: { enabled: true, port: LISTEN_A }, preferences: { terminal: { autoHibernateSeconds: THRESHOLD_S } } })
+  const { app } = await start(context, profile)
+  const { client } = await phone(app)
+  const S = (await remoteCreate(client, 'g', 'claude')).r?.sessionId
+  // Held while the task is set up: a terminal watch counts as displayed and is not looking.
+  await call(client, 'terminal.watch', { sessionId: S })
+  await pollFor({ read: async () => (await list(client)).sessions.find((s) => s.id === S)?.wait, settled: (w) => w === 'ready', timeoutMs: 20_000, label: 'S ready' })
+  const tasks = join(mkTemp('spekterm-remote-tasks-'), 'sess', 'tasks')
+  mkdirSync(tasks, { recursive: true })
+  writeFileSync(join(tasks, 'k1.output'), 'serving\n')
+  fireEvent(profile, S, { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_response: { backgroundTaskId: 'k1', backgroundOutputPath: join(tasks, 'k1.output') } })
+  const stopFile = fireEvent(profile, S, { hook_event_name: 'Stop', background_tasks: [{ id: 'k1', type: 'shell', status: 'running', command: 'serve' }] })
+  await pollFor({ read: () => !existsSync(stopFile), settled: Boolean, timeoutMs: 10_000, label: 'the Stop drained' })
+  const watch = await call(client, 'tasks.watch', { sessionId: S, taskId: 'k1' })
+  await call(client, 'terminal.unwatch')
+  const from = client.events.length
+  await sleep((THRESHOLD_S + 4) * 1000)
+  const slept = client.events.slice(from).some((e) => e.k === 'sessions.changed' && e.d.sessions.some((s) => s.id === S && !s.running))
+  check(results, 'a session whose background task is watched does not hibernate', watch.ok === true && !slept, JSON.stringify({ watch: watch.r ?? watch.e, slept }))
+  const unwatchFrom = client.events.length
+  await call(client, 'tasks.unwatch')
+  const asleep = await client.waitEvent('sessions.changed', {
+    from: unwatchFrom,
+    match: (d) => d.sessions.some((s) => s.id === S && !s.running),
+    timeoutMs: (THRESHOLD_S + 25) * 1000,
+    label: 'hibernated automatically',
+  })
+  check(results, 'it hibernates once the task watch ends and the threshold passes', Boolean(asleep), '')
+  await app.close()
+}
+
 
 /**
  * remote-tool-detail: a tool call's selected input, a message's origin, a session's message without the agent's
@@ -3272,6 +3531,8 @@ const SECTIONS = [
   { name: 'runCloseOffer', run: runCloseOffer },
   { name: 'runSeen', run: runSeen },
   { name: 'runBackground', run: runBackground },
+  { name: 'runTaskDetail', run: runTaskDetail },
+  { name: 'runTaskDetailInUse', run: runTaskDetailInUse },
   { name: 'runPhoneContext', run: runPhoneContext },
   { name: 'runToolDetail', run: runToolDetail },
   { name: 'runResultImages', run: runResultImages },

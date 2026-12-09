@@ -464,3 +464,31 @@ test("no event carries any part of an image's recorded bytes", () => {
   assert.equal(json.includes(base64), false)
   assert.equal(json.includes(base64.slice(0, 40)), false)
 })
+
+// A background subagent's own transcript (`remote-background-task-detail` D4): every line is `isSidechain: true`
+// (measured CLI 2.1.339).
+const SIDE = { isSidechain: true, agentId: 'a96cfc03', timestamp: '2026-12-08T10:00:00.000Z', cwd: '/home/me/repo' }
+
+test('a sidechain record stays out of a session\'s conversation', () => {
+  assert.deepEqual(project({ ...SIDE, type: 'user', uuid: 's1', message: { role: 'user', content: 'Reply with hi' } }), [])
+  assert.deepEqual(project({ ...SIDE, type: 'assistant', uuid: 's2', message: { content: [{ type: 'text', text: 'hi' }] } }), [])
+})
+
+test('a subagent\'s transcript is projected with the same white-list, every user entry not typed by the user', () => {
+  const opts = { sidechain: true }
+  const at = Date.parse(SIDE.timestamp)
+  assert.deepEqual(project({ ...SIDE, type: 'user', uuid: 's1', message: { role: 'user', content: 'Reply with hi' } }, opts), [
+    { kind: 'user', uuid: 's1', at, text: 'Reply with hi', meta: true },
+  ], 'its prompt is the parent agent\'s text')
+  assert.deepEqual(project({ ...SIDE, type: 'assistant', uuid: 's2', message: { content: [{ type: 'text', text: 'hi' }] } }, opts), [
+    { kind: 'text', uuid: 's2', at, text: 'hi' },
+  ])
+  const [tool] = project({ ...SIDE, type: 'assistant', uuid: 's3', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls', description: 'List', secret: '/home/me/x' } }] } }, opts)
+  assert.equal(tool.kind, 'tool')
+  assert.ok(!JSON.stringify(tool).includes('/home/me/x'), 'fields off the white-list stay out')
+  const [result] = project({ ...SIDE, ...resultRecord('t1', [textBlock('done'), imageBlock('image/png', imageBytes('image/png', 10))]), isSidechain: true, uuid: 's4' }, opts)
+  assert.equal(result.kind, 'result')
+  assert.equal('images' in result, false, 'a subagent\'s result names no images')
+  const queuedPrompt = { ...queued({}), isSidechain: true }
+  assert.deepEqual(project(queuedPrompt, opts).map((e) => (e.kind === 'user' ? e.meta : null)), [true], 'a queued "human" prompt in a subagent is not the user\'s')
+})

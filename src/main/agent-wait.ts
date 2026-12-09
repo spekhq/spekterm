@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import path from 'node:path'
 
 import {
   type BackgroundTask,
@@ -10,6 +11,8 @@ import {
   type OpenRequest,
   pendingOf,
   stateOf,
+  TASK_ID,
+  type TaskNote,
   type WaitState,
 } from './agent-events'
 import { lastKeystrokeAt } from './pty-input'
@@ -98,6 +101,130 @@ const entries = new Map<string, SessionEntry>()
  */
 const transcriptPaths = new Map<string, string>()
 
+/**
+ * Where each background task's content is, per session process (`remote-background-task-detail` D1). Filled from the
+ * agent's own reports **when they are reported** — never derived later from the current conversation: after `/clear`
+ * the CLI keeps running and listing the earlier tasks, and keeps their files where they were (measured CLI 2.1.339).
+ * Reset only when the process ends or a new one is spawned (`resetTasks`), not by `SessionStart`.
+ *
+ * **Internal**: no location leaves the main process.
+ */
+interface TaskEntry {
+  kind: 'agent' | 'shell'
+  /** The content's location; for a `Monitor` task, built at lookup from `monitorDir`. */
+  location: string | null
+  /** The CLI named `location` itself; a derived location never replaces a stated one. */
+  stated: boolean
+  /** A `Monitor` task: the process's tasks directory known when it was reported (or the first one after). */
+  monitor: boolean
+  monitorDir: string | null
+  /** The process's kept background list held it at some point: only then is it watchable. */
+  held: boolean
+}
+
+interface TaskTable {
+  entries: Map<string, TaskEntry>
+  /** The process's tasks directory, the latest reported. */
+  tasksDir: string | null
+}
+
+/** At most this many entries per session; past it the oldest entry not currently kept goes. */
+export const TASK_TABLE_LIMIT = 500
+
+const taskTables = new Map<string, TaskTable>()
+
+function tableOf(sessionId: string): TaskTable {
+  let table = taskTables.get(sessionId)
+  if (!table) {
+    table = { entries: new Map(), tasksDir: null }
+    taskTables.set(sessionId, table)
+  }
+  return table
+}
+
+function applyNote(table: TaskTable, note: TaskNote): void {
+  if ('listed' in note) {
+    const { id, kind } = note.listed
+    const entry = table.entries.get(id)
+    if (entry) {
+      entry.held = true
+      entry.kind = kind
+    } else {
+      table.entries.set(id, { kind, location: null, stated: false, monitor: false, monitorDir: null, held: true })
+    }
+    return
+  }
+  if ('tasksDir' in note) {
+    table.tasksDir = note.tasksDir
+    for (const entry of table.entries.values()) {
+      if (entry.monitor && entry.monitorDir === null) entry.monitorDir = note.tasksDir
+    }
+    return
+  }
+  const report = note.report
+  const entry = table.entries.get(report.id)
+  if (!entry) {
+    table.entries.set(report.id, {
+      kind: report.kind,
+      location: report.location,
+      stated: report.stated,
+      monitor: report.monitor === true,
+      monitorDir: report.monitor === true ? table.tasksDir : null,
+      held: false,
+    })
+    return
+  }
+  if (report.monitor) {
+    entry.monitor = true
+    if (entry.monitorDir === null) entry.monitorDir = table.tasksDir
+  }
+  // A stated location replaces a derived or an earlier stated one; a derived one only fills an empty place.
+  if (report.location !== null && (report.stated || entry.location === null) && !(entry.stated && !report.stated)) {
+    entry.location = report.location
+    entry.stated = report.stated
+  }
+}
+
+function foldTasks(sessionId: string, notes: TaskNote[], background: BackgroundTask[]): void {
+  if (notes.length === 0 && background.length === 0 && !taskTables.has(sessionId)) return
+  const table = tableOf(sessionId)
+  for (const note of notes) applyNote(table, note)
+  // Held marks come from the listings themselves (`listed` notes, every one of the batch); the kept list only
+  // protects what a device may still show from the bound.
+  const kept = new Set(background.map((task) => task.id))
+  for (const id of table.entries.keys()) {
+    if (table.entries.size <= TASK_TABLE_LIMIT) break
+    if (!kept.has(id)) table.entries.delete(id)
+  }
+}
+
+/** For the tests: how many entries the session's table holds. */
+export function taskTableSizeOf(sessionId: string): number {
+  return taskTables.get(sessionId)?.entries.size ?? 0
+}
+
+/** The process ended, or a new one is spawned (a heal included): nothing of the earlier process's table is valid. */
+export function resetTasks(sessionId: string): void {
+  taskTables.delete(sessionId)
+}
+
+/**
+ * A task the session's current process held, of kind `agent` or `shell`, with where its content is — `null` when the
+ * identifier is outside `TASK_ID`, was never held, or has no known location. **The only place a path is built from an
+ * identifier** (a `Monitor` task's output), and only after both checks.
+ */
+export function heldTaskOf(sessionId: string, taskId: string): { kind: 'agent' | 'shell'; location: string } | null {
+  if (!TASK_ID.test(taskId)) return null
+  const entry = taskTables.get(sessionId)?.entries.get(taskId)
+  if (!entry || !entry.held) return null
+  const location = entry.monitor
+    ? entry.monitorDir !== null
+      ? path.join(entry.monitorDir, `${taskId}.output`)
+      : null
+    : entry.location
+  return location === null ? null : { kind: entry.kind, location }
+}
+
 let newId: () => string = randomUUID
 
 /** For the tests: a deterministic request id source. */
@@ -167,6 +294,7 @@ function snapshotOf(sessionId: string, extra: Partial<WaitSnapshot> = {}): WaitS
 export function foldDrain(sessionId: string, result: DrainResult): WaitSnapshot {
   helds.set(sessionId, result.held)
   if (result.transcriptPath) transcriptPaths.set(sessionId, result.transcriptPath)
+  foldTasks(sessionId, result.taskNotes ?? [], result.held.background)
   return snapshotOf(sessionId, {
     transcriptPath: result.transcriptPath,
     count: result.count,
@@ -299,6 +427,7 @@ export function subscribeWait(sessionId: string, subscriber: Subscriber): () => 
  * the state go; the last transcript location stays, so a view or a wake still follows the right file.
  */
 export function forgetRequests(sessionId: string): void {
+  resetTasks(sessionId)
   if (!helds.has(sessionId)) return
   // A process that ended has no turn in progress (D3 of `agent-session-control`).
   helds.set(sessionId, heldWait('unknown', Date.now()))
@@ -313,6 +442,7 @@ export function clearWait(sessionId: string): void {
   }
   helds.delete(sessionId)
   transcriptPaths.delete(sessionId)
+  resetTasks(sessionId)
 }
 
 /** 測試用：目前有幾個 session 正在被輪詢。 */

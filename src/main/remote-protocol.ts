@@ -13,6 +13,7 @@ import type { OutputListener, OutputSnapshot, TerminalPosition } from './remote-
 import type { RemoteConnection, RemoteSessionHandle } from './remote-server'
 import type { SessionEnd } from './terminal'
 import type { FollowUpdate } from './transcript-follow-service'
+import type { TaskKind, TaskSink } from './remote-tasks'
 
 /**
  * What an authenticated connection can do (`remote-protocol`, design D4–D6 of `mobile-remote-bridge`).
@@ -157,6 +158,12 @@ export interface RemoteHost {
   ): { events: AttentionEvent[]; complete: boolean; stop(): void } | null
   /** A remote watch counts as displayed for automatic hibernation. */
   setWatched(watchKey: string, sessionId: string | null): void
+  /**
+   * Checks that the session's current process held the task and its content passes the checks
+   * (`remote-background-task-detail` D2, D3) — throwing `NOT_FOUND`, `NO_CONVERSATION` or `NO_TASK` — and returns how
+   * to start following it. Nothing is followed until `start`: an earlier task watch is replaced only after the checks.
+   */
+  watchTask(sessionId: string, taskId: string): Promise<{ kind: TaskKind; start(sink: TaskSink, afterOffset?: number): { stop(): void } }>
 }
 
 interface ConnectionState {
@@ -164,6 +171,8 @@ interface ConnectionState {
   host: RemoteHost
   conversation: { sessionId: string; stop(): void } | null
   terminal: { sessionId: string; stop(): void } | null
+  /** One background task watch, independent of the conversation watch (`remote-background-task-detail` D2). */
+  task: { sessionId: string; taskId: string; stop(): void } | null
   attention: { stop(): void } | null
   /** The folder whose OpenSpec changes this connection is told of (`openspec.watch`). */
   openspec: string | null
@@ -225,6 +234,14 @@ function stopConversation(state: ConnectionState): void {
   state.conversation?.stop()
   state.conversation = null
   state.host.setWatched(`remote:${state.connection.id}:conversation`, null)
+}
+
+function stopTask(state: ConnectionState): void {
+  state.task?.stop()
+  state.task = null
+  // `:task`, not `:conversation`: in use for automatic hibernation, never looking at the session (the maintainer's
+  // decision, `remote-background-task-detail`).
+  state.host.setWatched(`remote:${state.connection.id}:task`, null)
 }
 
 function stopTerminal(state: ConnectionState): void {
@@ -299,6 +316,52 @@ export const OPERATIONS: Record<string, Operation> = {
 
   'conversation.unwatch': (state) => {
     stopConversation(state)
+    return {}
+  },
+
+  'tasks.watch': async (state, p) => {
+    const sessionId = str(p, 'sessionId')
+    const taskId = str(p, 'taskId')
+    const afterUuid = optionalStr(p, 'afterUuid')
+    const afterOffset = p.afterOffset === undefined || p.afterOffset === null ? undefined : count(p, 'afterOffset')
+    // Every check before the earlier task watch is replaced: a refused watch leaves it running.
+    const task = await state.host.watchTask(sessionId, taskId)
+    stopTask(state)
+    const watch = { sessionId, taskId, stop: () => {} }
+    state.task = watch
+    let first = true
+    const follow = task.start(
+      {
+        update: (update) => {
+          if (state.task !== watch) return
+          const delivered = first ? resumeFrom(update, afterUuid) : update
+          first = false
+          send(state, 'tasks.update', { sessionId, taskId, events: delivered.events, truncated: delivered.truncated, reset: delivered.reset })
+        },
+        output: (delivery) => {
+          if (state.task !== watch) return
+          send(state, 'tasks.output', { sessionId, taskId, ...delivery })
+        },
+        gone: () => {
+          if (state.task !== watch) return
+          stopTask(state)
+          send(state, 'tasks.ended', { sessionId, taskId, reason: 'gone' })
+        },
+      },
+      afterOffset,
+    )
+    if (state.task !== watch) {
+      // Ended while starting (its content went at once).
+      follow.stop()
+      return { sessionId, taskId, kind: task.kind }
+    }
+    watch.stop = () => follow.stop()
+    state.host.setWatched(`remote:${state.connection.id}:task`, sessionId)
+    return { sessionId, taskId, kind: task.kind }
+  },
+
+  'tasks.unwatch': (state) => {
+    stopTask(state)
     return {}
   },
 
@@ -484,14 +547,14 @@ export function openRemoteSession(host: RemoteHost, connection: RemoteConnection
   /** The window's interface reloaded or closed: its sessions' watches end, the connection stays. */
   windowGone(): void
   /**
-   * A session's process ended (`remote-hibernate-close` D5): a conversation watch on it ends with how. The
+   * A session's process ended (`remote-hibernate-close` D5): a conversation or task watch on it ends with how. The
    * terminal watch is ended by `RemoteOutput`, which tells its own listeners.
    */
   sessionEnded(sessionId: string, how: SessionEnd): void
   /** Whether this connection watches that folder's OpenSpec (`openspec.watch`). */
   watchesOpenSpec(folderId: string): boolean
 } {
-  const state: ConnectionState = { connection, host, conversation: null, terminal: null, attention: null, openspec: null }
+  const state: ConnectionState = { connection, host, conversation: null, terminal: null, task: null, attention: null, openspec: null }
   return {
     onRequest: (frame: RequestFrame) => {
       const operation = Object.hasOwn(OPERATIONS, frame.m) ? OPERATIONS[frame.m] : undefined
@@ -515,12 +578,20 @@ export function openRemoteSession(host: RemoteHost, connection: RemoteConnection
     windowGone: () => {
       const conversation = state.conversation?.sessionId
       const terminal = state.terminal?.sessionId
+      const task = state.task
       stopConversation(state)
       stopTerminal(state)
+      stopTask(state)
       if (conversation) send(state, 'conversation.ended', { sessionId: conversation, reason: 'window' })
       if (terminal) send(state, 'terminal.ended', { sessionId: terminal, reason: 'window' })
+      if (task) send(state, 'tasks.ended', { sessionId: task.sessionId, taskId: task.taskId, reason: 'window' })
     },
     sessionEnded: (sessionId, how) => {
+      const task = state.task
+      if (task?.sessionId === sessionId) {
+        stopTask(state)
+        send(state, 'tasks.ended', { sessionId, taskId: task.taskId, reason: how })
+      }
       if (state.conversation?.sessionId !== sessionId) return
       // Through `stopConversation`: it also withdraws the watch's "displayed" report, without which the woken
       // session would count as displayed for automatic hibernation for good.
@@ -532,6 +603,7 @@ export function openRemoteSession(host: RemoteHost, connection: RemoteConnection
       state.openspec = null
       stopConversation(state)
       stopTerminal(state)
+      stopTask(state)
       state.attention?.stop()
       state.attention = null
     },

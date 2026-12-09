@@ -11,13 +11,18 @@ import {
   backgroundOf,
   clearWait,
   dismissRequest,
+  forgetRequests,
+  heldTaskOf,
   lastTranscriptPathOf,
   markAnswered,
   openRequestsOf,
   refreshWait,
+  resetTasks,
   observeWaits,
   pendingRequestOf,
   subscribeWait,
+  TASK_TABLE_LIMIT,
+  taskTableSizeOf,
   waitStateOf,
   type WaitSnapshot,
 } from './agent-wait'
@@ -355,6 +360,153 @@ describe('idle with background work (`idle-with-background-work`)', () => {
     } finally {
       off()
       clearWait(sessionId)
+    }
+  })
+})
+
+describe('where held background tasks are (`remote-background-task-detail` D1)', () => {
+  const T1 = '/home/me/.claude/projects/-home-me-repo/11111111-aaaa.jsonl'
+  const T2 = '/home/me/.claude/projects/-home-me-repo/22222222-bbbb.jsonl'
+  const TASKS = '/tmp/claude-1000/-home-me-repo/11111111-aaaa/tasks'
+  const sub = (t: string, id: string) => `${t.slice(0, -6)}/subagents/agent-${id}.jsonl`
+  const shellPost = (id: string, transcript = T1) => ({
+    hook_event_name: 'PostToolUse', transcript_path: transcript, tool_name: 'Bash',
+    tool_response: { backgroundTaskId: id, backgroundOutputPath: `${TASKS}/${id}.output` },
+  })
+  const stop = (tasks: { id: string; type: string }[], transcript = T1) => ({
+    hook_event_name: 'Stop', transcript_path: transcript,
+    background_tasks: tasks.map((t) => ({ ...t, status: 'running' })),
+  })
+  const offs: (() => void)[] = []
+  after(() => offs.forEach((off) => off()))
+  /** A drained session: `refreshWait` reads events only for a subscribed one. */
+  const session = (name: string): { base: string; id: string } => {
+    const id = `tasks-${name}`
+    const base = configure()
+    offs.push(subscribeWait(id, () => {}))
+    return { base, id }
+  }
+
+  it('a reported shell listed by a Stop is held with its location, and stays held after it leaves the list', () => {
+    const { base, id } = session('shell')
+    fire(base, id, shellPost('b1'))
+    fire(base, id, stop([{ id: 'b1', type: 'shell' }]))
+    refreshWait(id)
+    assert.deepEqual(heldTaskOf(id, 'b1'), { kind: 'shell', location: `${TASKS}/b1.output` })
+    fire(base, id, stop([]))
+    refreshWait(id)
+    assert.deepEqual(heldTaskOf(id, 'b1'), { kind: 'shell', location: `${TASKS}/b1.output` }, 'a finished task stays')
+    clearWait(id)
+  })
+
+  it('a conversation start (/clear) keeps the table', () => {
+    const { base, id } = session('clear')
+    fire(base, id, shellPost('b1'))
+    fire(base, id, stop([{ id: 'b1', type: 'shell' }]))
+    refreshWait(id)
+    fire(base, id, { hook_event_name: 'SessionStart', source: 'clear', transcript_path: T2 })
+    refreshWait(id)
+    assert.deepEqual(heldTaskOf(id, 'b1'), { kind: 'shell', location: `${TASKS}/b1.output` })
+    clearWait(id)
+  })
+
+  it('an id reported but never listed is not held; neither is a monitor or an id outside the pattern', () => {
+    const { base, id } = session('unlisted')
+    fire(base, id, shellPost('b1'))
+    fire(base, id, stop([{ id: 'm1', type: 'monitor' }]))
+    refreshWait(id)
+    assert.equal(heldTaskOf(id, 'b1'), null)
+    assert.equal(heldTaskOf(id, 'm1'), null)
+    assert.equal(heldTaskOf(id, '../b1'), null)
+    clearWait(id)
+  })
+
+  it('a subagent: launch derives, its completion states and wins, a later derived one does not replace it', () => {
+    const { base, id } = session('agent')
+    fire(base, id, {
+      hook_event_name: 'PostToolUse', transcript_path: T2, tool_name: 'Agent',
+      tool_response: { isAsync: true, agentId: 'a1', outputFile: `${TASKS}/a1.output` },
+    })
+    fire(base, id, stop([{ id: 'a1', type: 'subagent' }], T2))
+    refreshWait(id)
+    assert.deepEqual(heldTaskOf(id, 'a1'), { kind: 'agent', location: sub(T2, 'a1') })
+    const stated = '/home/me/.claude/projects/-home-me-repo/elsewhere/subagents/agent-a1.jsonl'
+    fire(base, id, { hook_event_name: 'SubagentStop', transcript_path: T2, agent_id: 'a1', agent_transcript_path: stated })
+    refreshWait(id)
+    assert.deepEqual(heldTaskOf(id, 'a1'), { kind: 'agent', location: stated }, 'the stated transcript replaces the derived one')
+    fire(base, id, { hook_event_name: 'PreToolUse', transcript_path: T1, agent_id: 'a1', tool_name: 'Read' })
+    fire(base, id, stop([{ id: 'a1', type: 'subagent' }], T1))
+    refreshWait(id)
+    assert.deepEqual(heldTaskOf(id, 'a1'), { kind: 'agent', location: stated }, 'a derived location never replaces a stated one')
+    clearWait(id)
+  })
+
+  it('a subagent listed and stopped within one drain is held (every listing of a batch counts)', () => {
+    const { base, id } = session('one-batch')
+    const stated = '/home/me/.claude/projects/-home-me-repo/x/subagents/agent-a5.jsonl'
+    fire(base, id, stop([{ id: 'a5', type: 'subagent' }]))
+    fire(base, id, { hook_event_name: 'SubagentStop', transcript_path: T1, agent_id: 'a5', agent_transcript_path: stated, background_tasks: [] })
+    refreshWait(id)
+    assert.deepEqual(heldTaskOf(id, 'a5'), { kind: 'agent', location: stated })
+    clearWait(id)
+  })
+
+  it('a subagent sent to the background without a launch: from its own events, else from the listing', () => {
+    const { base, id } = session('backgrounded')
+    fire(base, id, { hook_event_name: 'PreToolUse', transcript_path: T1, agent_id: 'a2', tool_name: 'Read' })
+    fire(base, id, stop([{ id: 'a2', type: 'subagent' }, { id: 'a3', type: 'subagent' }], T2))
+    refreshWait(id)
+    assert.deepEqual(heldTaskOf(id, 'a2'), { kind: 'agent', location: sub(T1, 'a2') }, 'its own event came first')
+    assert.deepEqual(heldTaskOf(id, 'a3'), { kind: 'agent', location: sub(T2, 'a3') }, 'only the listing named it')
+    clearWait(id)
+  })
+
+  it('a Monitor is located in the tasks directory known when reported, or the first reported after', () => {
+    const before = session('monitor-before')
+    fire(before.base, before.id, shellPost('b1'))
+    fire(before.base, before.id, { hook_event_name: 'PostToolUse', transcript_path: T1, tool_name: 'Monitor', tool_response: { taskId: 'w1' } })
+    fire(before.base, before.id, stop([{ id: 'w1', type: 'shell' }]))
+    refreshWait(before.id)
+    assert.deepEqual(heldTaskOf(before.id, 'w1'), { kind: 'shell', location: `${TASKS}/w1.output` })
+    clearWait(before.id)
+
+    const after = session('monitor-after')
+    fire(after.base, after.id, { hook_event_name: 'PostToolUse', transcript_path: T1, tool_name: 'Monitor', tool_response: { taskId: 'w1' } })
+    fire(after.base, after.id, stop([{ id: 'w1', type: 'shell' }]))
+    refreshWait(after.id)
+    assert.equal(heldTaskOf(after.id, 'w1'), null, 'no tasks directory known yet')
+    fire(after.base, after.id, shellPost('b2'))
+    refreshWait(after.id)
+    assert.deepEqual(heldTaskOf(after.id, 'w1'), { kind: 'shell', location: `${TASKS}/w1.output` })
+    clearWait(after.id)
+  })
+
+  it('the bound never drops a kept task', () => {
+    const { base, id } = session('bound')
+    fire(base, id, shellPost('keep'))
+    fire(base, id, stop([{ id: 'keep', type: 'shell' }]))
+    refreshWait(id)
+    for (let i = 0; i < TASK_TABLE_LIMIT + 20; i += 1) {
+      fire(base, id, { hook_event_name: 'PreToolUse', transcript_path: T1, agent_id: `x${i}`, tool_name: 'Read' })
+    }
+    fire(base, id, stop([{ id: 'keep', type: 'shell' }]))
+    refreshWait(id)
+    assert.deepEqual(heldTaskOf(id, 'keep'), { kind: 'shell', location: `${TASKS}/keep.output` })
+    assert.ok(taskTableSizeOf(id) <= TASK_TABLE_LIMIT, `size ${taskTableSizeOf(id)}`)
+    clearWait(id)
+  })
+
+  it('a process end, a hibernation and a new process clear the table', () => {
+    for (const end of [forgetRequests, clearWait, resetTasks]) {
+      const { base, id } = session(`end-${end.name}`)
+      fire(base, id, shellPost('b1'))
+      fire(base, id, stop([{ id: 'b1', type: 'shell' }]))
+      refreshWait(id)
+      assert.ok(heldTaskOf(id, 'b1'), `${end.name}: held before`)
+      end(id)
+      assert.equal(heldTaskOf(id, 'b1'), null, `${end.name}: cleared`)
+      assert.equal(taskTableSizeOf(id), 0, `${end.name}: empty`)
+      clearWait(id)
     }
   })
 })

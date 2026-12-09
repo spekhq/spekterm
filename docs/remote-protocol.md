@@ -106,6 +106,7 @@ Stable strings; branch on them, show `message` only as a detail.
 | `FILE_GONE` | `files.read`: the sent file no longer exists, or is not a regular file (a directory, a named pipe), or cannot be read. |
 | `FILE_CHANGED` | `files.read`: the file changed since the `version` the request names; `images.read`: the image at that address is not the one the `version` names. Start again from offset 0. |
 | `NO_IMAGE` | `images.read` names no image the session's current conversation holds: no result with that id, a result without images, a position past its images, or a result not completely written yet. |
+| `NO_TASK` | `tasks.watch` names no background subagent or shell of the session's current process that can be opened: it was never in a `background` list this process sent, it is another kind, its id is not letters, digits, `_` and `-` (at most 64), or its content was not found where the agent reported it (section 5, `tasks.watch`). |
 | `PREFILL_PENDING` | A reply to a session that holds a filled-in prompt nobody has sent; it would be sent together with it. `detail.prefillId` names the prompt when the session list shows it, `detail.edited` as there (section 5, `conversation.send`). |
 | `INTERNAL` | Anything else. |
 
@@ -187,10 +188,11 @@ A paired device has the user's power over agents: it can type into any session, 
 an agent's offer to close its own session.
 Everything else — files outside OpenSpec, settings, Slack, credentials, resizing a terminal — is not an
 operation. The one file a device writes is an attachment, and only into the desktop's own attachment store,
-under a name the desktop chooses (`attachments.put`). The one file outside OpenSpec and handoff briefs a device
-reads is one the session's agent sent to the user, addressed by the agent's call (`files.read`). An image a tool
-result holds is read from the session's transcript, addressed by the result (`images.read`), never from a file. No
-operation takes a path or a directory.
+under a name the desktop chooses (`attachments.put`). Besides OpenSpec content and handoff briefs, a device reads a
+file the session's agent sent to the user, addressed by the agent's call (`files.read`), and a background task's
+content — a background shell's output or a background subagent's transcript — addressed by the session and the task's
+id, read where the agent reported it (`tasks.watch`). An image a tool result holds is read from the session's
+transcript, addressed by the result (`images.read`), never from a file. No operation takes a path or a directory.
 
 ### `sessions.list`
 
@@ -244,7 +246,8 @@ operation takes a path or a directory.
     - `label`: the task's description, or else a shell's command, or else `null`; control characters and runs of
       whitespace become one space, at most 200 characters. It is the agent's (or its CLI's) own text and may contain
       paths and URLs: show it as plain text (obligation 15).
-    - `id`: the agent's task id, stable while the task runs. Use it to keep a row in place across lists.
+    - `id`: the agent's task id, stable while the task runs. Use it to keep a row in place across lists, and to open
+      an `"agent"` or `"shell"` task with `tasks.watch`.
   - `prefill` (a running agent session only; absent otherwise): `{ id, text, intake: { adapter, id }, edited: bool }`,
     the first prompt of an accepted inbox item that the desktop filled into the agent's input box and that **nobody
     has sent yet** — the desktop shows it as "not sent". Send it with `sessions.submitPrefill` (obligation 16).
@@ -686,6 +689,64 @@ Reads an image a tool result holds. `toolUseId` is a `result` entry's `id`, `ind
 - Errors: `NOT_FOUND` (no such session, or its agent is not running), `NO_CONVERSATION` (a shell), `NO_IMAGE`,
   `FILE_CHANGED`, `TOO_LARGE`, `BAD_PARAMS` (`offset` past `size`, `length` out of range).
 
+### `tasks.watch`
+
+`p`: `{ "sessionId", "taskId", "afterUuid"?, "afterOffset"? }` → `r`: `{ sessionId, taskId, kind: "agent"|"shell" }`,
+and events. The first event of a watch may arrive **before** the answer.
+
+Opens the content of one background task of a running agent session: a background subagent's conversation or a
+background shell's output (a Monitor tool's task is a shell). `taskId` is a `background` entry's `id`. The task must
+have been in a `background` list of the session's **current** process at some point — a task that has since finished,
+or a subagent that paused, still opens while the process runs. A `"monitor"` or `"other"` task does not.
+
+- **A subagent** (`kind: "agent"`) streams `tasks.update`: `{ sessionId, taskId, events: [Entry], truncated: bool,
+  reset: bool }` — `conversation.update`'s shape and rules (`reset`, `truncated`, the first delivery holding at most
+  the same number of entries), from the subagent's own transcript. `afterUuid` resumes as in `conversation.watch`.
+  **Every `user` entry of a subagent is `meta: true`** — its prompt is the parent agent's text, not the user's — and
+  no entry has `images`. Its entries never appear in the session's own `conversation.update`.
+- **A shell** (`kind: "shell"`) streams `tasks.output`: `{ sessionId, taskId, offset, next, data, truncated: bool,
+  reset: bool }`. `offset` and `next` are byte positions in the output file where `data` begins and ends: the next
+  event's `offset` is this one's `next`. `data` is text, cut only at UTF-8 character boundaries (a character the shell
+  has written only part of waits for the next event); bytes that are not UTF-8 arrive as U+FFFD while the positions
+  still count them. It is the output as written: escape sequences and carriage returns included. One event holds at
+  most 64 KiB of the file.
+  - Opening (no `afterOffset`): starts at most 64 KiB before the end, at the first line start in that span that has
+    output after it (else at a character boundary), with `reset: true`, and `truncated: true` when it does not start
+    at the beginning.
+  - `afterOffset`: continues from that position with `reset: false` — **only a `next` the desktop sent**. A position
+    past the end or more than 64 KiB before it is answered as an opening.
+  - When the file shrinks or is replaced while watched, the next event is an opening. Across a reconnect a replaced
+    file that grew past your position is not detected (the agent's CLI appends to it and does not replace it).
+  - The first event of a watch is always sent, even with no new output (`offset` equal to `next`, `data` empty).
+- `tasks.ended`: `{ sessionId, taskId, reason: "exited"|"hibernated"|"closed"|"window"|"gone" }` — the session's
+  process ended (`conversation.ended`'s reasons), the window's interface reloaded or closed, or the task's content
+  went away or can no longer be read (`"gone"`). **A task that finishes does not end its watch**: its last output
+  stays readable and is delivered (a shell's file ends with a line such as `[exited with code 0]`). Accept a reason
+  you do not know (obligation 7).
+
+One connection holds at most one task watch; watching another task ends the previous one (without `tasks.ended`).
+A watch that is refused leaves the previous one running. The task watch is independent of the conversation watch:
+both may be held at once, and ending either does not end the other.
+
+A task watch is **not** looking at the session: it does not mark the session `seen`. It does count as the session
+being in use, as a conversation watch does: a session whose task is watched is not hibernated automatically.
+
+What a client may meet:
+
+- A task of a desktop restarted after a failed resume, or of a woken session, is a new process's: its earlier ids
+  are `NO_TASK` until the agent lists them again. After `tasks.ended` with `"window"`, a watch is `NOT_FOUND` or
+  `NO_TASK`.
+- A background shell of an agent CLI older than 2.1.334 has no reported output (`NO_TASK`); a Monitor task opens once
+  the same process has reported another background shell or subagent; a subagent the user sent to the background may
+  open only after its first stop.
+
+Errors: `NOT_FOUND` (no such session, or an agent session that is not running), `NO_CONVERSATION` (a shell session,
+running or not), `NO_TASK`, `BAD_PARAMS`.
+
+### `tasks.unwatch`
+
+`p`: `{}` → `r`: `{}`.
+
 ### `terminal.watch`
 
 `p`: `{ "sessionId", "from"?: { "gen", "offset" } }` →
@@ -996,3 +1057,7 @@ open (on Android, a foreground service), and reconnect with backoff when the net
 22. **Warn the user before `conversation.answer` with `despiteTyped`**, and send it only on their confirmation: keys
     were typed into that session on the computer, and the answer may then not take, or submit choices they did not
     make (section 5). After a `sent` outcome, say it could not be confirmed. Offer it only for `blockedBy: "typed"`.
+23. **Show a background task's content as plain text, and resume a shell only from a `next` the desktop sent.** A
+    shell's `data` is a program's output and a subagent's entries are the agent's text: render `data` in a terminal
+    emulator or as plain text, never as markup, and treat entries as obligation 18 treats a conversation's. Never
+    compute an `afterOffset` of your own: a position inside a character is not detected.

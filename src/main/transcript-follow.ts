@@ -339,8 +339,12 @@ export function resultImagesOf(raw: unknown): { toolUseId: string; images: Resul
  * ## subagent 不在這裡
  *
  * 實測：subagent 的內容一個位元組都不在主紀錄裡（主檔的 `isSidechain: true` 為 0），它們住在
- * 另一個目錄。防禦性地略過帶該旗標的記錄，但**不要據此以為 subagent 會被呈現** —— 它不會，
- * 而那是刻意的範圍決定。
+ * 另一個目錄。防禦性地略過帶該旗標的記錄 —— **a session's conversation never shows a subagent**.
+ * A background subagent's own transcript is presented only to a device watching that task
+ * (`remote-background-task-detail` D4), through `{ sidechain: true }`: the same white-list, every user entry
+ * marked as not typed by the user (its prompt is the parent agent's text, its queued notices are the CLI's), and no
+ * result images (`resultImagesOf` counts no subagent record — an image read is addressed in the session's own
+ * transcript only).
  */
 /**
  * A message that is exactly one paste, as the agent records it (measured, CLI 2.1.300):
@@ -383,18 +387,24 @@ export function unwrapPaste(content: string): string {
   return match ? match[2] : content
 }
 
-export function project(raw: unknown): ViewEvent[] {
+export interface ProjectOptions {
+  /** A background subagent's own transcript (`remote-background-task-detail` D4). */
+  sidechain?: boolean
+}
+
+export function project(raw: unknown, options: ProjectOptions = {}): ViewEvent[] {
   if (raw === null || typeof raw !== 'object') return []
   const r = raw as Record<string, unknown>
   const type = str(r.type)
   if (type === null || !RECORD_TYPES.has(type)) return []
-  if (r.isSidechain === true) return []
+  const sidechain = options.sidechain === true
+  if (r.isSidechain === true && !sidechain) return []
 
   const uuid = str(r.uuid) ?? ''
   const at = Date.parse(str(r.timestamp) ?? '') || 0
   if (type === 'attachment') {
     const entry = queuedEntry(r)
-    return entry === null ? [] : [{ kind: 'user', uuid, at, ...entry }]
+    return entry === null ? [] : [{ kind: 'user', uuid, at, ...entry, ...(sidechain ? { meta: true } : {}) }]
   }
   const message = r.message
   if (message === null || typeof message !== 'object') return []
@@ -403,7 +413,7 @@ export function project(raw: unknown): ViewEvent[] {
   if (type === 'user') {
     // 使用者的訊息可能是字串，也可能是帶 `tool_result` 的陣列 —— 後者不是使用者打的字。
     if (typeof content === 'string') {
-      const meta = notTypedByUser(r)
+      const meta = sidechain || notTypedByUser(r)
       const origin = meta ? originOf(r.origin) : undefined
       const text = deliveredText(commandLine(content) ?? unwrapPaste(content), r.origin, origin)
       return text.trim()
@@ -477,8 +487,8 @@ export function parseLine(line: string): unknown {
 }
 
 /** 解析一行並投影。解析失敗即忽略 —— 半行、損毀的行不該讓整條跟進停擺。 */
-export function projectLine(line: string): ViewEvent[] {
-  return project(parseLine(line))
+export function projectLine(line: string, options: ProjectOptions = {}): ViewEvent[] {
+  return project(parseLine(line), options)
 }
 
 /**
