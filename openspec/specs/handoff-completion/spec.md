@@ -31,6 +31,14 @@ SHALL NOT be told, and once reporting for it has stopped or it was declined, the
 SHALL NOT tell it either. The variant SHALL NOT be longer than the paragraph for a session created by a handoff, and every
 write point of the introduction SHALL include it for such a session as consistently as the other.
 
+**A session opened from a handoff an outside agent sent** (`teammate-handoff`: the teammate's handoff carries the
+agent mark, recorded with the session's link before it starts and kept across restarts) SHALL be told with a second
+variant instead of the teammate one: the same format, constraints and reporting conditions; that each report is sent
+to the outside agent that sent the handoff, through the team server, never that it goes to a teammate or to a
+parent session; that details go where the agent can reach them rather than in a local file; and that a report SHALL
+NOT carry credentials or secrets. This variant SHALL NOT be longer than the paragraph for a session created by a
+handoff either.
+
 非由交接建立的 session（且非由隊友的交接開啟者）SHALL NOT 被告知完成報告。
 
 告知的約束 SHALL 與實際生效的判定同源，SHALL NOT 為另行撰寫的數字（理由同 `agent-handoff-source`
@@ -53,7 +61,8 @@ write point of the introduction SHALL include it for such a session as consisten
 
 #### Scenario: A session opened from a teammate's handoff is told its report goes to the teammate
 
-- **WHEN** the user accepts a teammate's handoff and its session starts, and the injected content is examined
+- **WHEN** the user accepts a teammate's handoff that carries no agent mark and its session starts, and the injected
+  content is examined
 - **THEN** it explains the completion report, its format and the summary's limit, and says the report is sent to
   the teammate
 - **AND** it does not tell the agent to send the summary to a parent session
@@ -68,6 +77,24 @@ write point of the introduction SHALL include it for such a session as consisten
 
 - **WHEN** 實際生效的摘要長度上限被調整
 - **THEN** 注入的內容所述的值隨之改變，無需另行編輯該段文字
+
+#### Scenario: A session opened from an agent's handoff is told its report goes to that agent
+
+- **WHEN** the user accepts a handoff their agent "Codex" sent, its reports are open, and its session starts
+- **THEN** the injected content explains the completion report, its format and the summary's limit, says the report
+  is sent to the outside agent through the team server and must not carry credentials or secrets
+- **AND** it does not say the report goes to a teammate or to a parent session
+
+#### Scenario: The agent variant survives a restart
+
+- **WHEN** spekterm restarts and that session is resumed
+- **THEN** its introduction still contains the agent variant
+
+#### Scenario: The agent variant is not longer
+
+- **WHEN** the introduction of a session opened from an agent's handoff and of a session created by a handoff are
+  composed for the same workspace
+- **THEN** the first is not longer than the second
 
 ### Requirement: 完成報告經該 session 自己的投遞落點送達，來源由落點推導
 
