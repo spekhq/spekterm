@@ -6,7 +6,7 @@ import test from 'node:test'
 
 import { composeInjection } from './agent-injection'
 import { prepareEventInjection, configureAgentEvents } from './agent-events'
-import { prepareHandoffInjection, refreshIntros } from './handoff-injection'
+import { configureTeammateReports, prepareHandoffInjection, refreshIntros, reportKindOf } from './handoff-injection'
 import { configureHandoff, introFile, outboxDir, receiptsDir, resetHandoffState } from './handoff-outbox'
 
 const folders = [{ name: 'alpha', path: '/repos/alpha' }]
@@ -137,4 +137,17 @@ test('注入的環境變數含關係檔位置', () => {
   setup()
   const contribution = prepareHandoffInjection('s1', folders, { name: 'alpha-1111' })
   assert.ok(contribution?.env?.SPEKTERM_HANDOFF_RELATIONS?.endsWith(path.join('relations', 's1.json')))
+})
+
+test('the report kind of a teammate link: the agent variant only with the mark and open reports (agent-sent-handoff D6)', () => {
+  let open = true
+  configureTeammateReports(() => open)
+  try {
+    assert.equal(reportKindOf({ teammateHandoff: { handoffId: 'h_1', fromAgent: true } }), 'teammate-agent')
+    assert.equal(reportKindOf({ teammateHandoff: { handoffId: 'h_1' } }), 'teammate')
+    open = false
+    assert.equal(reportKindOf({ teammateHandoff: { handoffId: 'h_1', fromAgent: true } }), undefined)
+  } finally {
+    configureTeammateReports(() => false)
+  }
 })

@@ -986,10 +986,13 @@ function IntakeCard({
       <div className="flex items-baseline gap-2 whitespace-nowrap">
         {/*
           A teammate's handoff (`teammate-handoff`): labelled by the **adapter**, never by the origin kind — a file in
-          the shared drop point can declare `origin.kind: "teammate"` itself.
+          the shared drop point can declare `origin.kind: "teammate"` itself. One the member's outside agent sent
+          (`agent-sent-handoff`) carries a mark only the receiving code sets, and is labelled as the agent's instead.
         */}
         {item.adapter === 'teammate' ? (
-          <span className="rounded bg-accent/10 px-1.5 text-2xs text-accent">{t('intake.teammate')}</span>
+          <span className="rounded bg-accent/10 px-1.5 text-2xs text-accent">
+            {item.fromAgent ? t('intake.fromAgent') : t('intake.teammate')}
+          </span>
         ) : null}
         <span className="text-2xs text-ink-dim">{item.actor}</span>
         <span className="text-2xs text-ink-faint">{item.originLabel}</span>
@@ -1099,7 +1102,7 @@ function IntakeCard({
             />
           </label>
           <div className="flex items-center gap-2">
-            <span className="text-2xs text-ink-faint">{t('intake.declineReasonHint', { sender: item.actor })}</span>
+            <span className="text-2xs text-ink-faint">{item.fromAgent ? t('intake.declineReasonHintAgent') : t('intake.declineReasonHint', { sender: item.actor })}</span>
             <span className="flex-1" />
             <span className={`text-2xs ${reasonTooLong ? 'text-danger' : 'text-ink-faint'}`}>
               {t('intake.declineReasonLength', { count: reason.length, limit: MAX_DECLINE_REASON_LENGTH })}

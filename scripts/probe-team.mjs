@@ -753,6 +753,96 @@ async function runTeammateAccept(_mode, context) {
   )
 }
 
+// ---- A handoff the member's outside agent sent (`agent-sent-handoff`) ----
+
+/**
+ * The wire shape spekterm-server's `agent-access` sends (its `test/agent-handoffs.test.ts`, f4e596c): `from` is the
+ * receiving member, `agent` the key's id (`a_` + 32 hex) and name, `clientId` server-chosen (`a-` + 32 base32).
+ */
+const agentOffer = (id, overrides = {}) =>
+  offer(id, {
+    from: { id: 'm_sam', handle: 'sam', displayName: 'Sam' },
+    clientId: 'a-ABCDEFGHIJKLMNOPQRSTUVWXYZ234567',
+    agent: { id: `a_${'0123456789abcdef'.repeat(2)}`, name: 'Codex' },
+    ...overrides,
+  })
+
+async function runAgentReceive(_mode, context) {
+  const profile = mkTemp('spekterm-team-agent-')
+  const repo = mkTemp('spekterm-team-agent-repo-')
+  writeFileSync(join(profile, 'workspace.json'), JSON.stringify({ version: 1, folders: [{ id: 'f1', path: repo, name: basename(repo), addedAt: '2026-11-03T00:00:00.000Z' }] }))
+  writeFileSync(join(profile, 'intake-routing.json'), JSON.stringify({ version: 1, rules: [], fallbackFolderId: null }))
+  const configDir = mkTemp('spekterm-team-agent-config-')
+  const stubAgent = makeStubAgent(mkTemp, configDir, { readyDelaySeconds: 2 })
+  const env = { CLAUDE_CONFIG_DIR: configDir, HOME: stubAgent.home, PATH: `${stubAgent.bin}:${process.env.PATH}` }
+  await withRig(
+    context,
+    async (app, stub) => {
+      await joinMember(app, stub)
+      await awaitStatus(app, 'connected', 'connected')
+      stub.push(agentOffer('h_agent', { payload: { enc: 'none', title: 'AGENT-OFFER', body: 'please do the agent thing' } }))
+      stub.push(offer('h_mate', { payload: { enc: 'none', title: 'MATE-OFFER', body: 'please do the teammate thing' } }))
+      const snapshot = await pollFor({
+        read: () => inboxSnapshot(app),
+        settled: (s) => Boolean(teammateItem(s, 'h_agent') && teammateItem(s, 'h_mate')),
+        timeoutMs: 15_000,
+        label: 'both shown',
+      })
+      const agent = teammateItem(snapshot, 'h_agent')
+      const mate = teammateItem(snapshot, 'h_mate')
+      check(results, 'an agent’s handoff from the member is in the inbox, as the agent’s', agent.fromAgent === true && agent.actor === 'Codex' && agent.originId === 'sam', JSON.stringify(agent).slice(0, 200))
+      check(results, 'a teammate’s handoff carries no agent mark', !('fromAgent' in mate) && mate.actor === 'Alex Kim', JSON.stringify(mate).slice(0, 200))
+
+      // A shared drop point file declaring the mark (and the teammate kind): neither label.
+      mkdirSync(join(profile, 'intake-inbox'), { recursive: true })
+      writeFileSync(join(profile, 'intake-inbox', 'pose.json'), JSON.stringify({ id: 'pose-agent', origin: { kind: 'teammate', id: 'sam', label: 'Acme' }, fromAgent: true, title: 'POSING-AGENT', body: 'b', actor: 'Codex' }))
+      await pollFor({ read: () => inboxSnapshot(app), settled: (s) => s.items.some((i) => i.id === 'pose-agent'), timeoutMs: 45_000, label: 'posing item in' })
+      await pollFor({ read: () => app.client.evaluate(OPEN_INBOX), settled: Boolean, timeoutMs: 15_000, label: 'inbox open' })
+      const rowOf = (title) => app.client.evaluate(`document.querySelector(${JSON.stringify(label('intake.itemLabel', { title }))})?.textContent ?? ''`)
+      const agentRow = await pollFor({ read: () => rowOf('AGENT-OFFER'), settled: (t) => t.length > 0, timeoutMs: 15_000, label: 'agent row' })
+      const mateRow = await rowOf('MATE-OFFER')
+      const posing = await rowOf('POSING-AGENT')
+      check(
+        results,
+        'an agent’s handoff is labelled as the user’s agent’s, with its name, and not as a teammate’s or the user’s',
+        agentRow.includes(copy('intake.fromAgent')) && agentRow.includes('Codex') && !agentRow.includes(copy('intake.teammate')) && !/\bSam\b/.test(agentRow),
+        agentRow.slice(0, 160),
+      )
+      check(results, 'a teammate’s handoff keeps the teammate label', mateRow.includes(copy('intake.teammate')) && !mateRow.includes(copy('intake.fromAgent')), mateRow.slice(0, 160))
+      check(
+        results,
+        'a shared drop point delivery cannot pose as the user’s agent',
+        posing.length > 0 && !posing.includes(copy('intake.fromAgent')) && !posing.includes(copy('intake.teammate')),
+        posing.slice(0, 160),
+      )
+
+      // Accepting: the third-party prompt filled in, not sent; the first introduction names the agent.
+      await acceptTeammateItem(app, 'AGENT-OFFER')
+      await pollFor({ read: async () => stubAgent.bytes(), settled: (bytes) => /that fence is not part of the (task|handoff)/.test(bytes), timeoutMs: 40_000, label: 'the prompt filled' })
+      check(results, 'accepting an agent’s handoff fills the third-party prompt', stubAgent.bytes().includes('not part of the task') && !stubAgent.bytes().includes('not part of the handoff'), stubAgent.bytes().slice(-120))
+      const hookDir = join(stubAgent.home, 'hook-stdout')
+      const introAtStart = await pollFor({
+        read: async () => (existsSync(hookDir) ? readdirSync(hookDir).filter((n) => n.startsWith('SessionStart-')).map((n) => readFileSync(join(hookDir, n), 'utf8')).join('\n') : ''),
+        settled: (text) => text.includes('additionalContext'),
+        timeoutMs: 15_000,
+        label: 'first SessionStart output',
+      })
+      check(
+        results,
+        'the agent’s session is first told its reports go back to that agent',
+        introAtStart.includes('opened by a handoff from an outside agent of your user') && !introAtStart.includes("opened by a teammate's handoff"),
+        introAtStart.slice(Math.max(0, introAtStart.indexOf('This session was opened')), introAtStart.indexOf('This session was opened') + 120),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+      check(results, 'the agent’s first prompt is not sent', !/[\r\n]/.test(stubAgent.bytes()) && stubAgent.input() === '', JSON.stringify(stubAgent.bytes().slice(-20)))
+
+      const sent = await sentSnapshot(app)
+      check(results, 'the Sent list lists neither received handoff', !sent.items.some((i) => i.id === 'h_agent' || i.id === 'h_mate'), JSON.stringify(sent.items).slice(0, 160))
+    },
+    { profile, env },
+  )
+}
+
 // ---- The way back (`teammate-handoff-return`) ----
 
 const sentSnapshot = (app) =>
@@ -1228,6 +1318,7 @@ const SECTIONS = [
   { name: 'runTeammateRefusedBeforeAsking', run: runTeammateRefusedBeforeAsking },
   { name: 'runTeammateReceive', run: runTeammateReceive },
   { name: 'runTeammateAccept', run: runTeammateAccept },
+  { name: 'runAgentReceive', run: runAgentReceive },
   { name: 'runSentList', run: runSentList },
   { name: 'runReportBack', run: runReportBack },
   { name: 'runNoWayBack', run: runNoWayBack },

@@ -89,6 +89,13 @@ export interface IncomingEntry {
   /** Shown after the credential was discarded with its acknowledgement unanswered (protocol §11 rule 6). */
   possiblyElsewhere?: true
   /**
+   * An outside agent of the member sent it through an agent key (spekterm-server `agent-access`, `agent-sent-handoff`
+   * D1): the event carried `agent`. Its name and the key's id only when readable. Kept while the entry holds content.
+   */
+  fromAgent?: true
+  agentName?: string
+  agentId?: string
+  /**
    * `handoff.received` was answered `{}` (protocol §12 receiving rule 1): when, and by which device. Only such an entry
    * may be reported on, and only from that device (`teammate-handoff-return` D8). Kept through `shown`.
    */
@@ -105,6 +112,28 @@ interface Offer {
   body: string
   sentAt: number
   expiresAt: number
+  /** The event carried `agent` (any value): an outside agent of the member sent it (`agent-sent-handoff` D1). */
+  fromAgent?: true
+  agentName?: string
+  agentId?: string
+}
+
+/**
+ * Reads `handoff.incoming`'s `agent` (`agent-sent-handoff` D1). **Any value present marks the offer as an agent's**:
+ * a malformed one must neither make the offer unreadable (an acknowledged entry would be lost, and the next device
+ * offered it may be an older one showing it as the member's own) nor be dropped (which shows it as the member's own).
+ * The name only when it is a string that normalization leaves non-empty; the id only under the protocol's id rule.
+ * `typeof null === 'object'`: this runs outside the queue, and a throw here would skip the offer silently.
+ */
+function readAgent(value: unknown): Pick<Offer, 'fromAgent' | 'agentName' | 'agentId'> {
+  if (value === undefined) return {}
+  const a = typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
+  const name = typeof a.name === 'string' ? normalizeAuthored(a.name) : ''
+  return {
+    fromAgent: true,
+    ...(name !== '' ? { agentName: name } : {}),
+    ...(typeof a.id === 'string' && SERVER_ID.test(a.id) ? { agentId: a.id } : {}),
+  }
 }
 
 /** The team as the receiving side sees it. Adapted from `TeamService` in `index.ts`; tests fake it. */
@@ -177,6 +206,7 @@ export function readOffer(data: unknown): { offer: Offer } | { unreadable: strin
       body: payload.body,
       sentAt: d.sentAt,
       expiresAt: d.expiresAt,
+      ...readAgent(d.agent),
     },
   }
 }
@@ -430,6 +460,9 @@ export class TeammateInbox {
       title: offer.title,
       body: offer.body,
       sentAt: offer.sentAt,
+      ...(offer.fromAgent ? { fromAgent: true as const } : {}),
+      ...(offer.agentName !== undefined ? { agentName: offer.agentName } : {}),
+      ...(offer.agentId !== undefined ? { agentId: offer.agentId } : {}),
     }
     this.#save([...this.#entries, entry])
     if (this.#deps.team.available(address, 'handoff.received')) {
@@ -518,11 +551,14 @@ export class TeammateInbox {
     if (entry.state !== 'acked' || !entry.from || entry.title === undefined || entry.body === undefined) return
     const id = teammateIntakeId(entry.id)
     if (!id) return
-    const contents = JSON.stringify({ id, title: entry.title, body: entry.body, actor: entry.from.displayName })
+    // An agent's handoff (`agent-sent-handoff` D2): the agent's name, or none — never `from`, which is the member.
+    const actor = entry.fromAgent ? (entry.agentName ?? '') : entry.from.displayName
+    const contents = JSON.stringify({ id, title: entry.title, body: entry.body, actor })
     const provenance: DeliveryProvenance = {
       origin: { kind: TEAMMATE_ORIGIN_KIND, id: entry.from.handle, label: entry.team ?? '' },
       handoffBodyLimit: true,
       ...(entry.possiblyElsewhere ? { possiblyElsewhere: true } : {}),
+      ...(entry.fromAgent ? { fromAgent: true } : {}),
     }
     let outcome: DeliverOutcome
     try {
@@ -652,6 +688,9 @@ export function parseIncoming(text: string): IncomingEntry[] | null {
       ...(typeof e.body === 'string' ? { body: e.body } : {}),
       ...(typeof e.sentAt === 'number' ? { sentAt: e.sentAt } : {}),
       ...(e.possiblyElsewhere === true ? { possiblyElsewhere: true as const } : {}),
+      ...(e.fromAgent === true ? { fromAgent: true as const } : {}),
+      ...(typeof e.agentName === 'string' ? { agentName: normalizeAuthored(e.agentName) } : {}),
+      ...(typeof e.agentId === 'string' && SERVER_ID.test(e.agentId) ? { agentId: e.agentId } : {}),
       ...(readAnswered(e.answered) ?? {}),
     }
     // An entry that still has to enter the inbox needs its content; one without it cannot.

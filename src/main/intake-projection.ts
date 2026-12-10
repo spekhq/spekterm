@@ -61,6 +61,19 @@ export interface IntakeView {
    * document lists.
    */
   possiblyElsewhere?: true
+  /**
+   * An outside agent of the member sent it through the team server (`agent-sent-handoff`): labelled "From your agent"
+   * instead of "Teammate", together with the adapter. A device's `inbox.list` carries it too (`docs/remote-protocol.md`).
+   */
+  fromAgent?: true
+}
+
+/**
+ * A device's `inbox.list` items (`remote-protocol`): the desktop's views without `possiblyElsewhere`, the desktop's own
+ * mark, which the protocol's `Item` does not list. `fromAgent` stays (`agent-sent-handoff` D5).
+ */
+export function deviceItems(views: readonly IntakeView[]): Omit<IntakeView, 'possiblyElsewhere'>[] {
+  return views.map(({ possiblyElsewhere: _mark, ...item }) => item)
 }
 
 /** How many upcoming times a proposal shows. */
@@ -130,6 +143,7 @@ export function project(
     ...(scheduledAt !== undefined ? { scheduledAt } : {}),
     ...(recurrence ? { recurrence } : {}),
     ...(content.verified.possiblyElsewhere === true ? { possiblyElsewhere: true as const } : {}),
+    ...(content.verified.fromAgent === true ? { fromAgent: true as const } : {}),
   }
   if (record.state !== 'pending') return withBody
 

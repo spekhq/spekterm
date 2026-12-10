@@ -116,8 +116,9 @@ export interface TicketResolution {
   /**
    * A teammate's handoff the session is opened for (`teammate-handoff-return`, design D7): written into the new
    * session's main-owned `teammateHandoff` before it spawns, and the report entry linked to it. Not a lineage.
+   * `fromAgent`: the member's outside agent sent it (`agent-sent-handoff` D6), copied from the verified record.
    */
-  teammate?: { handoffId: string }
+  teammate?: { handoffId: string; fromAgent?: true }
 }
 
 let teammateTickets: (record: IntakeRecord) => boolean = () => false
@@ -193,7 +194,7 @@ export function ticketResolutionFor(record: IntakeRecord | undefined): TicketRes
   // A teammate's handoff (`teammate-handoff-return` D7): the link only; the ticket was issued because it is reportable.
   if (record && content && record.adapter === TEAMMATE_ADAPTER) {
     const handoffId = handoffIdOfIntake(record.id)
-    return handoffId ? { teammate: { handoffId } } : undefined
+    return handoffId ? { teammate: { handoffId, ...(content.verified.fromAgent === true ? { fromAgent: true as const } : {}) } } : undefined
   }
   const source = content?.verified.source
   if (!record || !content || !source) return undefined

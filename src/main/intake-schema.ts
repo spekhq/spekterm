@@ -120,6 +120,12 @@ export interface IntakeVerified {
    */
   possiblyElsewhere?: boolean
   /**
+   * A teammate's handoff an outside agent of the member sent through an agent key (spekterm-server `agent-access`,
+   * `agent-sent-handoff` D2): the inbox labels it "From your agent". Set only from the receiver's provenance — a payload
+   * cannot express it. Kept on load only when `true`.
+   */
+  fromAgent?: boolean
+  /**
    * 交接的**來源 session** 與它於攝入當下的呈現快照（`session-lineage`）。
    *
    * 與 `targetFolderId` 同一個姿態：**payload 表達不出來** —— 它由接收端從落點推導。
@@ -229,6 +235,8 @@ export interface DeliveryProvenance {
   handoffBodyLimit?: boolean
   /** See `IntakeVerified.possiblyElsewhere`. */
   possiblyElsewhere?: boolean
+  /** See `IntakeVerified.fromAgent`. */
+  fromAgent?: boolean
   /** 見 `IntakeVerified.source`。 */
   source?: HandoffSource
   /** See `IntakeVerified.scheduledAt`. */
@@ -509,6 +517,7 @@ export function parseIntake(
         ...(provenance?.firstPartyBody ? { firstPartyBody: true } : {}),
         ...(provenance?.handoffBodyLimit ? { handoffBodyLimit: true } : {}),
         ...(provenance?.possiblyElsewhere ? { possiblyElsewhere: true } : {}),
+        ...(provenance?.fromAgent ? { fromAgent: true } : {}),
         ...(provenance?.source ? { source: provenance.source } : {}),
         ...(provenance?.scheduledAt !== undefined ? { scheduledAt: provenance.scheduledAt } : {}),
         ...(provenance?.targetText !== undefined ? { targetText: provenance.targetText } : {}),

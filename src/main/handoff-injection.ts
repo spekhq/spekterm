@@ -37,7 +37,10 @@ export function configureTeammateReports(open: (handoffId: string) => boolean): 
 export function reportKindOf(session: Pick<PersistedSession, 'lineage' | 'teammateHandoff'> | undefined): ReportKind | undefined {
   if (!session) return undefined
   if (session.lineage !== undefined) return 'lineage'
-  if (session.teammateHandoff && teammateReportsOpen(session.teammateHandoff.handoffId)) return 'teammate'
+  if (session.teammateHandoff && teammateReportsOpen(session.teammateHandoff.handoffId)) {
+    // An outside agent of the member sent it (`agent-sent-handoff` D6): its reports go back to that agent.
+    return session.teammateHandoff.fromAgent === true ? 'teammate-agent' : 'teammate'
+  }
   return undefined
 }
 

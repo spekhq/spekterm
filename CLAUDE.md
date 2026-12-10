@@ -235,6 +235,11 @@ OpenSpec 結構的側欄，讓使用者不必另外開 IDE 就能一邊駕駛 ag
   follows `firstPartyBody`, the limit follows `firstPartyBody || handoffBodyLimit`** — two facts of one item, so a
   teammate's text is third-party with the handoff's limit (`isFirstPartyBody`). The teammate label follows the
   adapter, never `originKind`, which a shared drop point file can write.
+  **A handoff the member's outside agent sent** (`agent-sent-handoff`, spekterm-server `agent-access`: `from` is the
+  member, the event carries `agent`) stays adapter `teammate` and third-party, but its row reads "From your agent" from
+  the verified `fromAgent` mark, which only the receiving code sets (any `agent` value sets it, even an unreadable one).
+  Its actor is the agent's name or empty, **never the member's own name**. The session for it gets the `teammate-agent`
+  report paragraph.
   **The way back** (`teammate-handoff-return`): the inbox's **Sent** tab follows the server (`teammate-sent.ts`:
   `handoff.sync` after every `hello`, then `handoff.status`; a reset replaces whatever the `seq` and sets the cursor);
   only the device in `sentFrom` notifies, and only for a stored copy that changed. A session opened from a teammate's

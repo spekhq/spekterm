@@ -112,8 +112,9 @@ export interface PersistedSession {
    * The teammate's handoff this session was opened for (`teammate-handoff-return`, design D7). **Main-owned**, written
    * before the session spawns from a ticket the main process issued: a renderer that could write it would make an
    * agent report to a teammate on a handoff it was never given. Not a lineage — no parent on this machine.
+   * `fromAgent`: the member's outside agent sent it (`agent-sent-handoff` D6) — the session's report paragraph names it.
    */
-  teammateHandoff?: { handoffId: string }
+  teammateHandoff?: { handoffId: string; fromAgent?: true }
   /**
    * claude 目標的固定名字（`agent-peer-name`）。**主行程供應**，決定一次之後不再改變。
    *
@@ -280,10 +281,12 @@ export function parseSessionEntry(entry: unknown): PersistedSession | null {
 }
 
 /** The protocol's id rule (1–64 of `[A-Za-z0-9_-]`, not starting with `-`); anything else drops the field only. */
-function parseTeammateHandoff(raw: unknown): { handoffId: string } | undefined {
+function parseTeammateHandoff(raw: unknown): { handoffId: string; fromAgent?: true } | undefined {
   if (typeof raw !== 'object' || raw === null) return undefined
-  const id = (raw as Record<string, unknown>).handoffId
-  return typeof id === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(id) ? { handoffId: id } : undefined
+  const r = raw as Record<string, unknown>
+  const id = r.handoffId
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(id)) return undefined
+  return { handoffId: id, ...(r.fromAgent === true ? { fromAgent: true as const } : {}) }
 }
 
 /** 整份無法信任時回 `null`（由呼叫端隔離該檔）。個別項目不合法則只丟棄該項。 */

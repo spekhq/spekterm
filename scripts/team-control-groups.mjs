@@ -136,12 +136,69 @@ export const MUTATIONS = [
     name: 'label-from-origin-kind',
     file: 'src/renderer/src/shell/intake/IntakeOverlay.tsx',
     from: `        {item.adapter === 'teammate' ? (
-          <span className="rounded bg-accent/10 px-1.5 text-2xs text-accent">{t('intake.teammate')}</span>`,
+          <span className="rounded bg-accent/10 px-1.5 text-2xs text-accent">`,
     to: `        {item.originKind === 'teammate' ? (
-          <span className="rounded bg-accent/10 px-1.5 text-2xs text-accent">{t('intake.teammate')}</span>`,
+          <span className="rounded bg-accent/10 px-1.5 text-2xs text-accent">`,
     section: 'runTeammateReceive',
     expectRed: 'a shared drop point delivery cannot pose as a teammate',
     why: 'The teammate label decided by a field any shared drop point file can write.',
+  },
+  // ---- agent-sent-handoff ----
+  {
+    name: 'agent-field-ignored',
+    file: 'src/main/teammate-inbox.ts',
+    from: `      ...readAgent(d.agent),
+`,
+    to: ``,
+    command: 'test',
+    testFile: 'src/main/teammate-inbox.test.ts',
+    expectRed: 'an offer from the member with agent is stored, acknowledged and delivered once, as the agent’s',
+    why: 'The `agent` field dropped, as an older desktop does: the outside agent’s handoff is shown as the member’s own.',
+  },
+  {
+    name: 'agent-mark-from-payload',
+    file: 'src/main/intake-schema.ts',
+    from: `        ...(provenance?.fromAgent ? { fromAgent: true } : {}),`,
+    to: `        ...(provenance?.fromAgent || source.fromAgent === true ? { fromAgent: true } : {}),`,
+    command: 'test',
+    testFile: 'src/main/teammate-outbox.test.ts',
+    expectRed: 'fromAgent comes from the receiver only, and the store keeps it only when true (agent-sent-handoff D2)',
+    why: 'The agent mark read from the payload: any shared drop point file could claim it.',
+  },
+  {
+    name: 'agent-badge-ignored',
+    file: 'src/renderer/src/shell/intake/IntakeOverlay.tsx',
+    from: `{item.fromAgent ? t('intake.fromAgent') : t('intake.teammate')}`,
+    to: `{t('intake.teammate')}`,
+    section: 'runAgentReceive',
+    expectRed: 'an agent’s handoff is labelled as the user’s agent’s, with its name, and not as a teammate’s or the user’s',
+    why: 'The row ignores the mark: the outside agent’s handoff is labelled as a teammate’s.',
+  },
+  {
+    name: 'agent-report-kind-ignored',
+    file: 'src/main/handoff-injection.ts',
+    from: `    return session.teammateHandoff.fromAgent === true ? 'teammate-agent' : 'teammate'`,
+    to: `    return 'teammate'`,
+    section: 'runAgentReceive',
+    expectRed: 'the agent’s session is first told its reports go back to that agent',
+    why: 'The agent working on it is told a teammate reads its reports, when an outside agent does.',
+  },
+  {
+    name: 'self-sent-recorded-as-sent',
+    file: 'src/main/index.ts',
+    from: `  teamService.onEvent('handoff.incoming', (data, server) => teammateInbox.incoming(data, server))`,
+    to: `  teamService.onEvent('handoff.incoming', (data, server) => {
+    teammateInbox.incoming(data, server)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const d = data as any
+    const stamp = teamService.membership()
+    if (stamp && d?.from?.id === stamp.memberId) {
+      teammateSent.recordSend({ membership: stamp, clientId: d.clientId, handoffId: d.id, seq: 0, status: 'delivered', sentAt: d.sentAt, expiresAt: d.expiresAt, to: d.from, title: d.payload?.title ?? '', sourceSessionId: '' })
+    }
+  })`,
+    section: 'runAgentReceive',
+    expectRed: 'the Sent list lists neither received handoff',
+    why: 'A handoff whose sender is the member taken for one this member sent: it would show in Sent.',
   },
   {
     name: 'notify-every-device',

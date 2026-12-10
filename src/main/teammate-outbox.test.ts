@@ -301,6 +301,30 @@ describe('the inbox schema (task 1.2, 1.3)', () => {
     assert.equal('handoffBodyLimit' in (second?.content?.verified ?? {}), false)
     assert.equal('possiblyElsewhere' in (second?.content?.verified ?? {}), false)
   })
+  it('fromAgent comes from the receiver only, and the store keeps it only when true (agent-sent-handoff D2)', () => {
+    // A payload cannot express it: a drop-point file declaring it reaches no verified field.
+    const posed = parseIntake({ ...payload('b'), origin: { kind: 'teammate', id: 'sam', label: 'Acme' }, fromAgent: true }, 'file')
+    assert.ok(posed.ok)
+    if (!posed.ok) return
+    assert.equal('fromAgent' in posed.value.verified, false)
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'teammate-store-'))
+    bases.push(base)
+    const file = path.join(base, 'intake.json')
+    const store = new IntakeStore(file)
+    const parsed = parseIntake(payload('b'), 'teammate', { ...teammate, fromAgent: true })
+    assert.ok(parsed.ok)
+    if (!parsed.ok) return
+    assert.equal(parsed.value.verified.fromAgent, true)
+    store.add(parsed.value)
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { entries: { content: { verified: Record<string, unknown> } }[] }
+    raw.entries.push({ ...raw.entries[0], content: { ...raw.entries[0].content, verified: { ...raw.entries[0].content.verified, fromAgent: 'yes' } } })
+    ;(raw.entries[1] as unknown as { id: string }).id = 'teammate:h.2'
+    fs.writeFileSync(file, JSON.stringify(raw))
+    const reloaded = new IntakeStore(file)
+    reloaded.load()
+    assert.equal(reloaded.get('teammate', 'teammate:h.1')?.content?.verified.fromAgent, true)
+    assert.equal('fromAgent' in (reloaded.get('teammate', 'teammate:h.2')?.content?.verified ?? {}), false)
+  })
 })
 
 describe('the new codes (task 1.4)', () => {

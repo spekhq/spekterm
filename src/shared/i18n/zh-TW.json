@@ -730,6 +730,7 @@
     "decline": "婉拒…",
     "declineReasonLabel": "婉拒的理由（可不填）",
     "declineReasonHint": "{{sender}} 會看到這段理由。不填就是不附理由婉拒。",
+    "declineReasonHintAgent": "你的 agent 會看到這段理由。不填就是不附理由婉拒。",
     "declineReasonLength": "{{count}} / {{limit}}",
     "declineConfirm": "婉拒",
     "declineCancel": "取消",
@@ -789,6 +790,7 @@
       }
     },
     "teammate": "隊友",
+    "fromAgent": "來自你的 agent",
     "possiblyElsewhere": "這則可能也送到了你的另一台裝置。",
     "schedulesTab": "排程",
     "schedulesEmpty": "目前沒有排程。",
@@ -856,8 +858,8 @@
       "OUTGOING_FULL": "等你確認的隊友交接太多了",
       "SEND_UNCERTAIN": "在你離開團隊之前可能已經送給隊友了",
       "TEAMMATE_UNREADABLE": "收到一則這個版本的 spekterm 讀不了的隊友交接",
-      "TEAMMATE_REPORT_STOPPED": "agent 對隊友交接的回報沒有送出：這件交接已停止回報",
-      "TEAMMATE_REPORT_NOT_SENT": "隊友沒有收到這件交接的回報",
+      "TEAMMATE_REPORT_STOPPED": "agent 的回報沒有送出：這件交接已停止回報",
+      "TEAMMATE_REPORT_NOT_SENT": "寄件人沒有收到這件交接的回報",
       "CANCEL_NOT_FOUND": "它不在排程中，或已經開始了",
       "CANCEL_UNAVAILABLE": "重複交接的資料讀不到"
     },
@@ -882,6 +884,8 @@
       "titleMerged": "{{total}} 則新的交接",
       "single": "{{origin}} · {{actor}} —— {{title}}",
       "singleNoActor": "{{origin}} —— {{title}}",
+      "singleAgent": "{{origin}} · 你的 agent {{actor}} —— {{title}}",
+      "singleAgentNoName": "{{origin}} · 你的 agent —— {{title}}",
       "merged": "打開收件匣查看它們。",
       "link": "[連結]",
       "failure": "一則交接沒有送達：{{reason}}",
@@ -898,8 +902,9 @@
       "sentDeclinedReason": "{{name}} 婉拒了「{{what}}」：{{text}}",
       "sentExpired": "「{{what}}」在 {{name}} 收到之前就過期了。",
       "sentMerged_other": "{{count}} 則你寄出的交接有新消息。",
-      "teammateReportTitle": "給隊友的回報",
-      "teammateReportFailure": "「{{title}}」的回報沒有送到 {{name}}：{{reason}}"
+      "teammateReportTitle": "回報沒有送達",
+      "teammateReportFailure": "「{{title}}」的回報沒有送到 {{name}}：{{reason}}",
+      "teammateReportFailureNoName": "「{{title}}」的回報沒有送到寄件人：{{reason}}"
     },
     "badge": "{{total}} 則待處理",
     "openedLabel": "已開啟",

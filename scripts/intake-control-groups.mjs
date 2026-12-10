@@ -394,8 +394,9 @@ export const MUTATIONS = [
     file: 'src/main/intake-notify.ts',
     // **錨點帶下一行** —— `title: t('intake.notify.title')` 自本 change 起在這個檔案裡
     // 出現兩次（到達的那一則與失敗的那一則），單獨用它會命中兩處而讓對照組失效。
-    from: `    title: t('intake.notify.title'),\n    body: actor`,
-    to: `    title: \`${'${'}t('intake.notify.title')} — ${'${'}title}\`,\n    body: actor`,
+    // (`agent-sent-handoff` put a comment between the two lines.)
+    from: `    title: t('intake.notify.title'),\n    // An outside agent's`,
+    to: `    title: \`${'${'}t('intake.notify.title')} — ${'${'}title}\`,\n    // An outside agent's`,
     expectRed: '**標題不含投遞提供的任何值**',
     why: '**讓投遞者的標題進到通知的標題。** 桌面上於是出現一則與本應用程式自己發出的別無二致'
       + '的訊息，而使用者沒有任何線索分辨。',

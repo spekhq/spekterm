@@ -49,9 +49,10 @@ export const RELATIONS_ENV = 'SPEKTERM_HANDOFF_RELATIONS'
 
 /**
  * Which report paragraph a session gets (`handoff-completion`): `lineage` for a session created by a handoff on this
- * machine, `teammate` for one opened from a teammate's handoff whose reporting is open (`teammate-handoff-return`).
+ * machine, `teammate` for one opened from a teammate's handoff whose reporting is open (`teammate-handoff-return`),
+ * `teammate-agent` for such a handoff the member's outside agent sent (`agent-sent-handoff`).
  */
-export type ReportKind = 'lineage' | 'teammate'
+export type ReportKind = 'lineage' | 'teammate' | 'teammate-agent'
 
 export interface IntroInput {
   /** 可交接的對象。**它就是查表的定義域所取自的同一份清單**（見 `handoff-target`）。 */
@@ -276,6 +277,7 @@ function commandLines(commandsPath: string): string[] {
  */
 function reportLines(kind: ReportKind): string[] {
   if (kind === 'teammate') return teammateReportLines()
+  if (kind === 'teammate-agent') return agentReportLines()
   return [
     '',
     'This session was opened by a handoff. Each time you finish something your parent session or the user asked of you, report it:',
@@ -299,6 +301,24 @@ function teammateReportLines(): string[] {
     '  1. Write into your outbox, by the same rules: {"kind": "report", "summary": "<what you did and how it turned out>"}',
     `     summary: at most ${MAX_REPORT_LENGTH} characters, and not empty; a longer or empty one is rejected, not shortened. They cannot see this machine: point to a pushed branch, a pull request or an issue.`,
     '  2. spekterm sends each report to that teammate through your team server; it is all they receive from this session.',
+    'A report tells the user this piece of work is done. Report again after each later request you finish.',
+  ]
+}
+
+/**
+ * The report paragraph for a session opened from a handoff the member's outside agent sent through the team server
+ * (`agent-sent-handoff`, design D6): the reports go back to that agent, never to a teammate or a parent. The reader
+ * may hold a leaked key (spekterm-server design D13), hence the sentence on secrets — it does not close that path, but
+ * it is where the working agent learns who reads its output. **Not longer than the lineage variant** (a unit test
+ * compares).
+ */
+function agentReportLines(): string[] {
+  return [
+    '',
+    'This session was opened by a handoff from an outside agent of your user. Each time you finish something it or the user asked of you, report it:',
+    '  1. Write into your outbox, by the same rules: {"kind": "report", "summary": "<what you did and how it turned out>"}',
+    `     summary: at most ${MAX_REPORT_LENGTH} characters, and not empty; a longer or empty one is rejected, not shortened. It cannot see this machine: point to a pushed branch, a pull request or an issue.`,
+    '  2. spekterm sends each report to that agent through your team server. Never put credentials or secrets in a report.',
     'A report tells the user this piece of work is done. Report again after each later request you finish.',
   ]
 }

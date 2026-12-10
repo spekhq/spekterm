@@ -55,6 +55,22 @@ Your teammate follows what happens to it in their **Sent** list ([Handoffs](/doc
   next report is refused with that reason.
 - An older team server that does not support this shows no **Decline…**, and the agent is not told it can report.
 
+## A handoff from your own agent
+
+If your team server supports it, its admin can give you an **agent key**. With the key, an AI agent outside spekterm
+(ChatGPT or Codex, for example) can hand work to your own spekterm through the server. The handoff arrives in your
+inbox marked **From your agent**, with the name the admin gave the key. It is never shown as from you or from a
+teammate.
+
+It is handled like a teammate's handoff. You read the whole body, choose the folder and accept, and the first prompt
+is filled in and not sent. Treat the body as someone else's text: the agent wrote it, and anyone who got hold of the
+key could have written it too. The handoff never appears in your **Sent** list. **Decline…** works as for a
+teammate: the agent can read your reason.
+
+The agent in the session you open for it is told that its completion reports go back to that agent through the team
+server, and that a report must never carry credentials or secrets. The outside agent can read each report. You get
+the usual notifications too.
+
 ## What the server sees
 
 The server is run by your team, and **its operator can read everything that passes through it**, including

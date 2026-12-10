@@ -5,7 +5,7 @@ import path from 'node:path'
 import { after, describe, it } from 'node:test'
 
 import { MAX_BODY_LENGTH } from './intake-schema'
-import { listView } from './intake-projection'
+import { deviceItems, listView } from './intake-projection'
 import { IntakeService } from './intake-service'
 import { IntakeStore } from './intake-store'
 import type { Answer } from './team-connection'
@@ -603,5 +603,98 @@ describe('a secondary unlisted for 30 days (team-server-failover, design D14)', 
     await h.inbox.tick()
     assert.equal(h.arrivals.length, 1)
     assert.equal(h.inbox.entries()[0].state, 'shown')
+  })
+})
+
+describe('a handoff an outside agent sent (agent-sent-handoff, design D1–D2)', () => {
+  /** An agent's handoff: the member is its sender (spekterm-server `agent-access`). */
+  const self = { id: 'm_me', handle: 'kim', displayName: 'Kim Park' }
+  const agentOffer = (id: string, agent: unknown): Record<string, unknown> => offer(id, { from: self, clientId: `a-${id.replace(/_/g, '').padEnd(32, 'b')}`, agent })
+
+  it('an offer from the member with agent is stored, acknowledged and delivered once, as the agent’s', async () => {
+    const h = harness()
+    h.inbox.incoming(agentOffer('h_ag1', { id: 'k_1', name: 'Codex' }))
+    await h.inbox.idle()
+    assert.equal(h.team.acks.length, 1)
+    assert.deepEqual(h.arrivals, [intakeId('h_ag1')])
+    const content = h.store.get(TEAMMATE_ADAPTER, intakeId('h_ag1'))?.content
+    assert.equal(content?.verified.fromAgent, true)
+    assert.equal(content?.authored.actor, 'Codex')
+    assert.equal(content?.verified.originId, 'kim')
+    // Still third-party text: the gate, the folder and the filled-in prompt (teammate-handoff).
+    assert.equal(content?.verified.firstPartyBody, undefined)
+    assert.equal(content?.verified.targetFolderId, undefined)
+  })
+
+  it('the same offer from the member without agent is delivered as a teammate’s, not dropped', async () => {
+    const h = harness()
+    h.inbox.incoming(offer('h_self', { from: self }))
+    await h.inbox.idle()
+    const content = h.store.get(TEAMMATE_ADAPTER, intakeId('h_self'))?.content
+    assert.equal(h.arrivals.length, 1)
+    assert.equal(content?.verified.fromAgent, undefined)
+    assert.equal(content?.authored.actor, 'Kim Park')
+  })
+
+  it('an agent without a readable name is still the agent’s, with no actor and never the member’s name', async () => {
+    const cases: [string, unknown][] = [
+      ['h_n1', { id: 'k_1' }],
+      ['h_n2', { id: 'k_1', name: '​' }],
+      ['h_n3', null],
+      ['h_n4', []],
+      ['h_n5', { name: 5 }],
+      ['h_n6', 'Codex'],
+    ]
+    const h = harness()
+    for (const [id, agent] of cases) h.inbox.incoming(agentOffer(id, agent))
+    await h.inbox.idle()
+    assert.equal(h.service.notices().filter((n) => n.code === 'TEAMMATE_UNREADABLE').length, 0, 'none is unreadable')
+    for (const [id] of cases) {
+      const content = h.store.get(TEAMMATE_ADAPTER, intakeId(id))?.content
+      assert.equal(content?.verified.fromAgent, true, id)
+      assert.equal(content?.authored.actor, '', id)
+    }
+  })
+
+  it('the key id is kept only under the protocol id rule', () => {
+    const good = readOffer(agentOffer('h_k1', { id: 'k_1', name: 'Codex' }))
+    const bad = readOffer(agentOffer('h_k2', { id: 'k 1', name: 'Codex' }))
+    assert.ok(good && 'offer' in good && good.offer.agentId === 'k_1')
+    assert.ok(bad && 'offer' in bad && bad.offer.agentId === undefined && bad.offer.fromAgent === true)
+  })
+
+  it('the agent mark survives a restart before there is room', async () => {
+    const team = new FakeTeam()
+    team.autoAnswer = null
+    const h = harness({ team, maxPending: 1 })
+    h.inbox.incoming(agentOffer('h_wait', { id: 'k_1', name: 'Codex' }))
+    await h.inbox.idle()
+    // The inbox fills while the acknowledgement is unanswered: answered, the entry stays acked.
+    await h.service.deliver(JSON.stringify({ id: 'x1', origin: { kind: 'k', id: 'i', label: 'l' }, title: 't', body: 'b' }), 'file')
+    team.answer({ ok: true, r: {} })
+    await h.inbox.idle()
+    assert.equal(h.inbox.entries()[0].state, 'acked')
+    h.inbox.dispose()
+    const again = harness({ team, maxPending: 1, base: h.base })
+    again.store.setState('file', 'x1', 'accepted')
+    await again.inbox.tick()
+    await again.inbox.idle()
+    const content = again.store.get(TEAMMATE_ADAPTER, intakeId('h_wait'))?.content
+    assert.equal(content?.verified.fromAgent, true)
+    assert.equal(content?.authored.actor, 'Codex')
+  })
+  it('the view and a device\'s inbox list carry fromAgent for the agent\'s item only (D3, D5)', async () => {
+    const h = harness()
+    h.inbox.incoming(agentOffer('h_v1', { id: 'k_1', name: 'Codex' }))
+    h.inbox.incoming(offer('h_v2'))
+    await h.inbox.idle()
+    const views = listView(h.store.list(), { rules: [], fallbackFolderId: null }, new Set())
+    for (const items of [views, deviceItems(views)]) {
+      const agent = items.find((i) => i.id === intakeId('h_v1'))
+      const mate = items.find((i) => i.id === intakeId('h_v2'))
+      assert.equal(agent?.fromAgent, true)
+      assert.equal(agent?.actor, 'Codex')
+      assert.ok(mate && !('fromAgent' in mate))
+    }
   })
 })

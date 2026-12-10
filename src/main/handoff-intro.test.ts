@@ -246,6 +246,24 @@ test('the teammate variant is not longer than the lineage variant (teammate-hand
   assert.ok(teammate.length <= lineage.length, `${teammate.length} > ${lineage.length}`)
 })
 
+test('an outside agent\'s handoff gets the agent report paragraph: the agent, no teammate, no parent, no secrets (agent-sent-handoff D6)', () => {
+  const text = introText({ folders, outbox: '/x', name: 'n', relations: '/r.json', reportable: 'teammate-agent' })
+  assert.ok(text.includes('"kind": "report"'), text)
+  assert.ok(text.includes(`at most ${MAX_REPORT_LENGTH} characters`))
+  assert.match(text, /opened by a handoff from an outside agent of your user/)
+  assert.match(text, /sends each report to that agent through your team server/)
+  assert.match(text, /Never put credentials or secrets in a report/)
+  assert.ok(!/teammate/i.test(text.slice(text.indexOf('"kind": "report"') - 400)), 'no teammate in the report paragraph')
+  assert.ok(!text.includes('your parent session or the user'), 'no parent in this paragraph')
+  assert.ok(!text.includes('send it the same summary with SendMessage'), 'no message to a parent')
+})
+
+test('the agent variant is not longer than the lineage variant (agent-sent-handoff D6)', () => {
+  const lineage = introText(realisticInput(30))
+  const agent = introText({ ...realisticInput(30), reportable: 'teammate-agent' })
+  assert.ok(agent.length <= lineage.length, `${agent.length} > ${lineage.length}`)
+})
+
 test('the session commands (agent-session-control, intro-layered-rules)', async (t) => {
   const base = { folders: [], outbox: '/data/handoff/outbox/s1' }
 

@@ -281,7 +281,7 @@ function isInstant(value: unknown): value is number {
  * type — the same reason `withSafeSource` gives. A record that loses one is an ordinary item.
  */
 function withSafeSchedule(content: IntakeContent): IntakeContent {
-  const { scheduledAt, targetText, repeat, repeatStart, repeatUntil, recurrenceId, handoffBodyLimit, possiblyElsewhere, ...rest } =
+  const { scheduledAt, targetText, repeat, repeatStart, repeatUntil, recurrenceId, handoffBodyLimit, possiblyElsewhere, fromAgent, ...rest } =
     content.verified
   return {
     ...content,
@@ -290,6 +290,8 @@ function withSafeSchedule(content: IntakeContent): IntakeContent {
       // `teammate-handoff`: two marks, kept only when `true` — any other value on disk means nothing.
       ...(handoffBodyLimit === true ? { handoffBodyLimit } : {}),
       ...(possiblyElsewhere === true ? { possiblyElsewhere } : {}),
+      // `agent-sent-handoff`: the same kind of mark.
+      ...(fromAgent === true ? { fromAgent } : {}),
       ...(isInstant(scheduledAt) ? { scheduledAt } : {}),
       ...(typeof targetText === 'string' ? { targetText } : {}),
       // `recurring-handoff`: read by the keeper, the opener and every view, so kept only with their types.

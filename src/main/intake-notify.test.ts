@@ -472,6 +472,45 @@ describe('a sent handoff ended (teammate-handoff-return)', () => {
     assert.match(payload.body, /Sam/)
     assert.doesNotMatch(payload.body, /</)
   })
+  it('a stopped report with no sender name says its sender, and the copy names no kind of sender (agent-sent-handoff D4)', () => {
+    const payload = buildPayload([
+      { kind: 'failure', failure: { code: 'TEAMMATE_REPORT_NOT_SENT', subject: 'teammate-report', target: 'Fix it', origin: '', at: 1 } },
+    ])
+    assert.match(payload.body, /did not reach their sender/)
+    assert.doesNotMatch(`${payload.title}\n${payload.body}`, /teammate/i)
+  })
+})
+
+describe('an outside agent\'s handoff (agent-sent-handoff D4)', () => {
+  /** A teammate item, as the receiving code delivers it: the member as origin, the agent as actor. */
+  function agentRecord(actor: string, fromAgent = true): IntakeRecord {
+    const parsed = parseIntake(
+      { id: 'teammate:h.1', title: 'TITLE', body: 'b', actor },
+      'teammate',
+      { origin: { kind: 'teammate', id: 'kim', label: 'Acme' }, handoffBodyLimit: true, ...(fromAgent ? { fromAgent: true } : {}) },
+    )
+    assert.ok(parsed.ok)
+    if (!parsed.ok) throw new Error('unreachable')
+    return { adapter: 'teammate', id: parsed.value.id, state: 'pending', digest: 'd', content: { verified: parsed.value.verified, authored: parsed.value.authored, receivedAt: 0 } }
+  }
+
+  it('a single agent item says it is from the user\'s agent and names it', () => {
+    const payload = buildPayload([arrival(agentRecord('Codex'))])
+    assert.match(payload.body, /your agent Codex/)
+    assert.match(payload.body, /Acme/)
+    assert.match(payload.body, /TITLE/)
+  })
+
+  it('an agent item without a name says it is from the user\'s agent', () => {
+    const payload = buildPayload([arrival(agentRecord(''))])
+    assert.match(payload.body, /your agent —/)
+  })
+
+  it('a teammate item keeps the teammate copy', () => {
+    const payload = buildPayload([arrival(agentRecord('Sam Lee', false))])
+    assert.doesNotMatch(payload.body, /your agent/)
+    assert.match(payload.body, /Sam Lee/)
+  })
 })
 
 describe('a teammate session\'s completion (teammate-handoff-return D10)', () => {

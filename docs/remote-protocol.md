@@ -776,8 +776,13 @@ other), and text with Enter typed into a prompt approves it.
 
 `p`: `{}` → `r`: `{ "items": [Item] }`, the desktop's inbox: `{ id, adapter, state, originKind, originId,
 originLabel, title, actor, body, bodyLength, receivedAt, occurredAt, sessionId?, folderId?, unresolved?,
-scheduledAt?, recurrence? }`. `folderId` is the folder routing suggests; `unresolved` says why there is none. Changes arrive as
+scheduledAt?, recurrence?, fromAgent? }`. `folderId` is the folder routing suggests; `unresolved` says why there is none. Changes arrive as
 `inbox.changed` events with the whole list.
+
+`fromAgent: true` (adapter `teammate` only) marks a handoff **the user's own outside agent** sent through the team
+server (an agent key of the user's). Show it as from the user's agent, not as a teammate's and not as from the user.
+Its `actor` is the agent's name, or empty when it has none, never the user's own name. Its body is third-party text
+like any teammate's: the agent's key may have leaked.
 
 `scheduledAt` (epoch milliseconds) marks a **scheduled handoff**: an agent handed work off to a later time, and
 the desktop opens its session when that time comes (at the next start if the desktop was closed then). It is

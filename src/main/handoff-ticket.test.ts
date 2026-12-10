@@ -102,5 +102,11 @@ describe('teammate handoffs (teammate-handoff-return D7)', () => {
   it('resolves to the server id, without a lineage', () => {
     assert.deepEqual(ticketResolutionFor(teammate()), { teammate: { handoffId: 'h_0123' } })
   })
+
+  it('carries the agent mark of an outside agent\'s handoff (agent-sent-handoff D6)', () => {
+    const record = teammate()
+    if (record.content) record.content = { ...record.content, verified: { ...record.content.verified, fromAgent: true } }
+    assert.deepEqual(ticketResolutionFor(record), { teammate: { handoffId: 'h_0123', fromAgent: true } })
+  })
 })
 

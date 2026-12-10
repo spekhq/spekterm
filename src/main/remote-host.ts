@@ -31,7 +31,7 @@ import {
   prefillOf,
   type PrefillView,
 } from './intake-prefill'
-import { listView } from './intake-projection'
+import { deviceItems, listView } from './intake-projection'
 import type { RoutingStore } from './intake-routing'
 import type { IntakeService } from './intake-service'
 import type { OpenSpecService } from './openspec-service'
@@ -272,7 +272,7 @@ export function createRemoteHost(deps: HostDeps): RemoteHost {
     inboxList() {
       const known = new Set(deps.folders.list().map((folder) => folder.id))
       // `possiblyElsewhere` is the desktop's mark (`teammate-handoff`), not a field of the protocol's Item.
-      return { items: listView(deps.intake.store.list(), deps.routing.get(), known).map(({ possiblyElsewhere: _mark, ...item }) => item) }
+      return { items: deviceItems(listView(deps.intake.store.list(), deps.routing.get(), known)) }
     },
 
     handoffList: () => lifecycleViewOf(deps.sessions),

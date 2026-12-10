@@ -262,14 +262,16 @@ export function buildPayload(items: readonly NotifyItem[]): NotifyPayload {
     }
     // Reports for a teammate's handoff were not delivered (`teammate-handoff-return` D8): the handoff's title and its
     // sender are the teammate's text, reduced like any third-party field.
+    // Its fixed copy names no kind of sender: a teammate, or the member's outside agent (`agent-sent-handoff` D4),
+    // whose name may be absent.
     if (failure.subject === 'teammate-report') {
+      const title = reduceForNotification(failure.target ?? '')
+      const name = reduceForNotification(failure.origin ?? '')
       return {
         title: t('intake.notify.teammateReportTitle'),
-        body: t('intake.notify.teammateReportFailure', {
-          title: reduceForNotification(failure.target ?? ''),
-          name: reduceForNotification(failure.origin ?? ''),
-          reason,
-        }),
+        body: name
+          ? t('intake.notify.teammateReportFailure', { title, name, reason })
+          : t('intake.notify.teammateReportFailureNoName', { title, reason }),
       }
     }
     return { title: t('intake.notify.title'), body: t('intake.notify.failure', { reason }) }
@@ -300,9 +302,14 @@ export function buildPayload(items: readonly NotifyItem[]): NotifyPayload {
     // **標題恆為系統文案。** 容許投遞者影響它，桌面上就會出現一則與本應用程式自己發出的
     // 別無二致的訊息，而使用者沒有任何線索分辨。
     title: t('intake.notify.title'),
-    body: actor
-      ? t('intake.notify.single', { origin, actor, title })
-      : t('intake.notify.singleNoActor', { origin, title }),
+    // An outside agent's handoff (`agent-sent-handoff` D4) says so: its sender is the member, never named as one.
+    body: record.content?.verified.fromAgent === true
+      ? actor
+        ? t('intake.notify.singleAgent', { origin, actor, title })
+        : t('intake.notify.singleAgentNoName', { origin, title })
+      : actor
+        ? t('intake.notify.single', { origin, actor, title })
+        : t('intake.notify.singleNoActor', { origin, title }),
   }
 }
 

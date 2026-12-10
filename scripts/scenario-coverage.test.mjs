@@ -93,6 +93,7 @@ const COVERED_CHANGES = [
   'workspace-sessions-file',
   'team-server-failover',
   'remote-background-task-detail',
+  'agent-sent-handoff',
 ]
 
 /** change 的所在 —— 封存後它會搬到 `archive/` 之下，兩處都找。 */
@@ -4096,6 +4097,36 @@ export const TABLE = [
     'count only :conversation and :terminal keys as displayed', 'its pair: it hibernates once the task watch ends and the threshold passes'],
   ['A background task watch does not clear it', 'a background task watch is not looking', true,
     'remoteWatched accepting any key', 'the rule predates this change (only :conversation looks); control run: red (tasks 3.4), and in probe:remote "starting a task watch does not mark the session seen" (tasks 4.3)'],
+  // ---- agent-sent-handoff ----
+  // The MODIFIED requirements (teammate-handoff's inbox item, handoff-completion's report paragraph, teammate-handoff-
+  // return's link) keep their earlier rows: re-read against their assertions, they still discriminate for a teammate's
+  // handoff, which carries no agent mark.
+  ["Accepting an agent's handoff fills the prompt and does not send it", 'accepting an agent’s handoff fills the third-party prompt', true,
+    'choose the first-party prompt for an item with fromAgent', 'the third-party handling predates this change; the probe pins it for the agent case, and the same section asserts the prompt is not sent'],
+  ["An agent's handoff is labelled as the user's agent's", 'an agent’s handoff is labelled as the user’s agent’s, with its name', false,
+    'agent-badge-ignored (team-control-groups.mjs)', 'control run: red (tasks 4.2)'],
+  ["A teammate's handoff is still labelled as a teammate's", 'a teammate’s handoff keeps the teammate label', true,
+    'show the agent label for every teammate item', 'the teammate label predates this change; the assertion also checks the agent label is absent'],
+  ["An agent field without a readable name is still an agent's", 'an agent without a readable name is still the agent’s, with no actor', false,
+    'make readAgent return nothing for a malformed agent', 'null, an array, a number name, a format-character name and a string are each fed'],
+  ['The agent mark survives a restart before delivery', 'the agent mark survives a restart before there is room', false,
+    'drop fromAgent in parseIncoming', ''],
+  ["A shared drop point delivery cannot pose as the user's agent", 'fromAgent comes from the receiver only, and the store keeps it only when true', true,
+    'agent-mark-from-payload (team-control-groups.mjs)', 'control run: red (tasks 4.2). The probe asserts the row too, but there the adapter check is a second line: reading the mark from the payload alone does not turn it red'],
+  ['The notification names the agent', 'a single agent item says it is from the user', false,
+    'use the teammate copy for an agent item', ''],
+  ['A handoff from oneself is not dropped', 'the same offer from the member without agent is delivered as a teammate’s, not dropped', true,
+    'drop an offer whose from.id is the member’s own', 'no code ever had such a rule; the test pins its absence'],
+  ["A session opened from an agent's handoff is told its report goes to that agent", 'the agent’s session is first told its reports go back to that agent', false,
+    'agent-report-kind-ignored (team-control-groups.mjs)', 'control run: red (tasks 4.2)'],
+  ['The agent variant survives a restart', 'the mark is on the provisional record at spawn and survives a reload', false,
+    'drop fromAgent in parseTeammateHandoff', ''],
+  ['The agent variant is not longer', 'the agent variant is not longer than the lineage variant', true,
+    'pad the agent paragraph past the lineage one', 'without the variant the kind falls into the lineage paragraph and the lengths are equal; the companion test asserts the agent text is there'],
+  ["An agent's handoff is in the inbox, not in Sent", 'the Sent list lists neither received handoff', true,
+    'self-sent-recorded-as-sent (team-control-groups.mjs)', 'the Sent list was never fed by received offers; control run: red (tasks 4.2)'],
+  ['A device sees the agent mark', 'inbox list carry fromAgent for the agent', false,
+    'strip fromAgent in deviceItems', 'deviceItems is the projection remote-host.ts sends'],
 ]
 
 /**

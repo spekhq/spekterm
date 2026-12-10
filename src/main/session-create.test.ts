@@ -135,6 +135,23 @@ describe('a teammate handoff\'s session is linked before it spawns (teammate-han
     }
   })
 
+  it('an outside agent\'s handoff: the mark is on the provisional record at spawn and survives a reload (agent-sent-handoff D6)', async () => {
+    configureTicketLineage((claim) => (claim.id === 'teammate:h.2' ? { teammate: { handoffId: 'h_2', fromAgent: true } } : undefined))
+    configureTeammateTickets({ reportable: () => true, linked: () => {} })
+    try {
+      const seen: unknown[] = []
+      const ticket = handoffTickets.issue({ adapter: 'teammate', id: 'teammate:h.2', folderId: 'f2' })
+      const result = await createSession({ sessions, folderId: 'f2', target: 'claude', railLabel: 'beta', ticket, spawn: recordingSpawn(seen) })
+      assert.deepEqual((seen[0] as { teammateHandoff?: unknown }).teammateHandoff, { handoffId: 'h_2', fromAgent: true })
+      sessions.replace([{ id: result.sessionId, folderId: 'f2', spawnTarget: 'claude', ordinal: 0 }])
+      const reloaded = new SessionStore(path.join(dir, 'sessions.json'), path.join(dir, 'sessions'))
+      reloaded.load()
+      assert.deepEqual(reloaded.view().find((v) => v.session.id === result.sessionId)?.session.teammateHandoff, { handoffId: 'h_2', fromAgent: true })
+    } finally {
+      configureTeammateTickets({ reportable: () => false, linked: () => {} })
+    }
+  })
+
   it('no ticket: no link', async () => {
     const seen: unknown[] = []
     await createSession({ sessions, folderId: 'f2', target: 'claude', railLabel: 'beta', ticket: undefined, spawn: recordingSpawn(seen) })

@@ -207,9 +207,9 @@ export function receiptReason(code: IntakeRejection | 'READ_FAILED'): string {
     case 'TEAMMATE_UNREADABLE':
       return 'A teammate\'s handoff arrived that this version of spekterm cannot read.'
     case 'TEAMMATE_REPORT_STOPPED':
-      return 'Reporting for this teammate\'s handoff has stopped (it was declined, the team server refused further reports, or this device left the team), so this report was not sent. Tell the user in this session instead.'
+      return 'Reporting for this handoff has stopped (it was declined, the team server refused further reports, or this device left the team), so this report was not sent. Tell the user in this session instead.'
     case 'TEAMMATE_REPORT_NOT_SENT':
-      return 'Reports for this teammate\'s handoff did not reach its sender.'
+      return 'Reports for this handoff did not reach its sender.'
     case 'CANCEL_NOT_FOUND':
       return 'The id names nothing that can be cancelled now: only what the schedules file lists can be. A handoff whose opening has begun is not cancelled; close its session instead.'
     case 'CANCEL_UNAVAILABLE':
