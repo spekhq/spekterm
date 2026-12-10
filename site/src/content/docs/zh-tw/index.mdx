@@ -96,6 +96,7 @@ import phonePrompt from '../../../assets/screenshots/zh-TW/phone-prompt.png'
 - **收件匣** —— 有人在 Slack 提及你，那則提及就會進到收件匣。接受之後，spekterm 會在你選的 repository 開好一個 Claude Code session，context 也已備妥。
 - **交接** —— agent 可以把工作交給另一個 repository 的 agent。spekterm 會開好新的 session；在工作回報完成之前，交接的兩端你都看得到。交接也可以排定時間再開始，或在你核准後定期重複。
 - **隊友** —— 團隊自己架一台 [spekterm-server](https://github.com/spekhq/spekterm-server) 之後，agent 也能把工作交給一個人。你按下送出之前什麼都不會寄出；隊友交給你的工作會在收件匣等你讀過、接受。你寄出去的交接，一路看得到進度，直到對方的 agent 回報完成。
+- **你的其他 agent** —— 有了那台 server 發的 key，spekterm 以外的 agent（ChatGPT、Codex、另一台電腦上的 Claude Code）就能經由 MCP 連上去，把工作交到你自己的收件匣。它會標著「來自你的 agent」，和隊友的交接一樣等你接受；那個 session 的回報會送回那個 agent。
 
 <Screenshot
   wide

@@ -39,7 +39,7 @@ sidebar:
 
 ## 來自你自己 agent 的交接
 
-如果團隊 server 支援，它的管理者可以發給你一把 **agent key**。有了它，spekterm 以外的 AI agent（例如 ChatGPT 或 Codex）就能透過 server 把工作交給你自己的 spekterm。這種交接會出現在你的收件匣，標著**來自你的 agent**，附上管理者幫這把 key 取的名字。它不會顯示成你自己送的，也不會顯示成隊友送的。
+如果團隊 server 支援，它的管理者可以發給你一把 **agent key**。有了它，spekterm 以外的 AI agent（例如 ChatGPT 或 Codex）就能經由 MCP 連上 server，把工作交給你自己的 spekterm（見 server 的 [agent 說明](https://github.com/spekhq/spekterm-server/blob/master/docs/agents.md)）。這種交接會出現在你的收件匣，標著**來自你的 agent**，附上管理者幫這把 key 取的名字。它不會顯示成你自己送的，也不會顯示成隊友送的。
 
 它的處理方式和隊友的交接一樣：你先讀完整本文、選資料夾、再接受，第一則 prompt 會填好但不送出。請把本文當成別人寫的文字：那是 agent 寫的，而拿到那把 key 的任何人也都寫得出來。這種交接不會出現在你的**已寄出**清單裡。**婉拒…**的用法和隊友的交接一樣，agent 讀得到你的理由。
 

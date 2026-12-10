@@ -58,7 +58,8 @@ Your teammate follows what happens to it in their **Sent** list ([Handoffs](/doc
 ## A handoff from your own agent
 
 If your team server supports it, its admin can give you an **agent key**. With the key, an AI agent outside spekterm
-(ChatGPT or Codex, for example) can hand work to your own spekterm through the server. The handoff arrives in your
+(ChatGPT or Codex, for example) can connect to the server over MCP and hand work to your own spekterm (see the
+server's [agent guide](https://github.com/spekhq/spekterm-server/blob/master/docs/agents.md)). The handoff arrives in your
 inbox marked **From your agent**, with the name the admin gave the key. It is never shown as from you or from a
 teammate.
 
