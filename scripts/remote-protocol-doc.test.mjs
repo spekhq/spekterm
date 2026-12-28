@@ -113,6 +113,9 @@ export function despiteTypedStatements(doc) {
     param: /"despiteTyped"\?/.test(doc) && /\*\*`despiteTyped`\*\* \(`true` or `false`; anything else is `BAD_PARAMS`\)/.test(doc),
     together: /\*\*`blockedBy` and `despiteTyped` come together\*\*/.test(doc),
     obligation: /\*\*Warn the user before `conversation\.answer` with `despiteTyped`\*\*/.test(doc),
+    // remote-answer-after-stray-key
+    survived: /\*\*A deciding key on a question or a plan approval can turn into `typed`\.\*\*/.test(doc),
+    denial: /\*\*A `deny` can be `partial`\*\*/.test(doc),
   }
 }
 
@@ -122,7 +125,7 @@ test('the protocol document states the prompt reason, the despiteTyped flag, and
 })
 
 test('control: a document without those statements fails each check', () => {
-  assert.deepEqual(Object.values(despiteTypedStatements('# nothing about them')), [false, false, false, false, false])
+  assert.deepEqual(Object.values(despiteTypedStatements('# nothing about them')), [false, false, false, false, false, false, false])
   const doc = readFileSync(DOC, 'utf8')
   assert.equal(despiteTypedStatements(doc.replace('| `decisive` |', '| `deciding` |')).values, false, 'a value renamed')
   assert.equal(despiteTypedStatements(doc.replace('**`blockedBy` and `despiteTyped` come together**', 'they come together')).together, false)

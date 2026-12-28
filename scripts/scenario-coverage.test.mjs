@@ -94,6 +94,7 @@ const COVERED_CHANGES = [
   'team-server-failover',
   'remote-background-task-detail',
   'agent-sent-handoff',
+  'remote-answer-after-stray-key',
 ]
 
 /** change 的所在 —— 封存後它會搬到 `archive/` 之下，兩處都找。 */
@@ -3765,6 +3766,30 @@ export const TABLE = [
     'drop the deciding check (**Ran**: red)', 'unit: remote-answer.test.ts (Esc before the call, answered with deny); probe:remote runAnswer (a digit, then deny)'],
   ['Despite earlier typing does not lift another reason', 'despite earlier typing does not lift a deciding key or any other block', false,
     'let the flag skip the other checks', 'unit: remote-answer.test.ts (two open, another id, stirred, answered; size is NOT_ANSWERABLE)'],
+  // ── remote-answer-after-stray-key: remote-protocol, agent-event-bridge (MODIFIED; unchanged names keep their rows above) ──
+  // "**Ran**" = the mutation was run on the unit tests and turned the named test red.
+  ['A deciding key that left a question open is stated as typing', 'a digit typed into an open question states a deciding key, then only typing', false,
+    'never clear', 'probe:remote runAnswerRecord; unit: prompt-record.test.ts, remote-host.test.ts'],
+  ['A question dismissed on the desktop stays blocked', 'a question dismissed on the desktop stays blocked by a deciding key past the settle time', true,
+    'clear without looking for a result', 'green if nothing ever clears; the first check of the same section shows that it does. Unit: "an ended prompt is not cleared"'],
+  ['A deciding key on a command prompt is never cleared', 'and a request without a call are never cleared', true,
+    'let permission requests through (**Ran**: red)', 'green if nothing ever clears; the mutation is what it guards. probe:remote runAnswer waits past the settle time with the call in the record'],
+  ['A record without the call clears nothing', 'what the record says about a call', false,
+    'answer open without the tool_use line (**Ran**: red)', 'unit: prompt-record.test.ts'],
+  ['A question is answered after a stray digit on the desktop', 'an answer after a stray digit first returns to the first question', false,
+    'ignore the cleared time in writeAnswer (**Ran**: red)', 'probe:remote runAnswerRecord; unit: remote-answer.test.ts. That the keys land right in the real agent is measured, not automated (docs/lessons/transcript.md)'],
+  ['An answer to an untouched question has no returning keys', 'an untouched prompt gets no returning keys, flag or not', true,
+    'always return first (**Ran**: red)', 'unit: remote-answer.test.ts'],
+  ['A plan is approved after a stray digit on the desktop', 'despite earlier typing, every decision is written and still confirmed', false,
+    'no keys for a plan', 'unit: remote-answer.test.ts (approve and approve-auto) and "the keys that bring a prompt back"; the clearing of a plan: "a plan approval is cleared too"'],
+  ['A denial that did not close the prompt leaves the request open', 'a denial that left the question open is partial, refuses a reply, and can be sent again', false,
+    'dismiss unconditionally; keep the answered mark; no poke (**Ran** each on the unit tests: red)', 'probe:remote runAnswerRecord; unit: remote-answer.test.ts, agent-wait.test.ts'],
+  ['A key typed after a denial is not mistaken for it', 'a result after a key typed since the denial is not taken as the denial', false,
+    'ignore the keystroke count (**Ran**: red)', 'unit: remote-answer.test.ts'],
+  ['A denial with no record to read closes the request', 'a denial with no record to read, or of a subagent, ends the request at once', true,
+    'keep the request on unknown', 'unit: remote-answer.test.ts; probe:remote runAnswer denies a prompt whose call the record does not hold'],
+  ['A denial written for a device that did not close the prompt keeps the agent waiting', 'a denial that left the question open is partial, refuses a reply, and can be sent again', false,
+    'dismiss unconditionally (**Ran**: red)', 'probe:remote runAnswerRecord: the refused reply is the waiting state'],
   // ── quick-replies: quick-replies (ADDED), terminal-preferences (MODIFIED; the unchanged names keep their rows above) ──
   // Probe sections: probe:agent-view runQuickReplies (send and gate) and runQuickReplySettings (row, list, Settings).
   // "**Ran**" = the control group was run on the probe section and turned the named assertion red (tasks.md 5.1).

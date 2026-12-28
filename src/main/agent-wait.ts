@@ -374,6 +374,19 @@ export function markAnswered(sessionId: string, requestId: string, at: number): 
 }
 
 /**
+ * A device's denial did not close this request: the Esc closed something shown over the prompt
+ * (`remote-answer-after-stray-key` D5). It counts as unanswered again. **The poke is what tells the device**: no agent
+ * event follows, and without it the phone would stay on "answered".
+ */
+export function releaseAnswered(sessionId: string, requestId: string): boolean {
+  const request = helds.get(sessionId)?.requests.find((candidate) => candidate.id === requestId)
+  if (!request) return false
+  request.answeredAt = null
+  pokeWait(sessionId)
+  return true
+}
+
+/**
  * The desktop wrote a device's denial (Esc) to this request: it is no longer open (`agent-event-bridge`, a
  * denied prompt). For the agent's own request, its unmatched tool starts go too and the base state becomes
  * ready — dismissing the agent's own prompt ended its turn in every measured case. A subagent's request

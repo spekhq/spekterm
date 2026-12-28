@@ -17,6 +17,7 @@ import {
   markAnswered,
   openRequestsOf,
   refreshWait,
+  releaseAnswered,
   resetTasks,
   observeWaits,
   pendingRequestOf,
@@ -293,6 +294,12 @@ describe('on-demand refresh, answers and dismissal (remote-prompts-attachments-r
       assert.equal(openRequestsOf(sessionId)[0].answeredAt, 5)
       assert.ok(pokes > before)
       assert.equal(markAnswered(sessionId, 'gone', 1), false)
+      // A denial that left the prompt open: unanswered again, and the followers are told.
+      const answered = pokes
+      assert.equal(releaseAnswered(sessionId, request.id), true)
+      assert.equal(openRequestsOf(sessionId)[0].answeredAt, null)
+      assert.ok(pokes > answered, 'releasing the mark notifies subscribers')
+      assert.equal(releaseAnswered(sessionId, 'gone'), false)
     } finally {
       off()
       clearWait(sessionId)

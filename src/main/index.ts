@@ -86,7 +86,9 @@ import { ENDED_SOURCE_ID, HandoffService, registerHandoffService } from './hando
 import { HandoffCompletion } from './handoff-completion'
 import { inTurnOf, observeWaits, openRequestsOf, pokeWait, refreshWait, subscribeWait } from './agent-wait'
 import { hasUnconfirmedSubmission, onPrefillChange } from './intake-prefill'
-import { onKeystroke } from './pty-input'
+import { lastDecisiveAt, onKeystroke } from './pty-input'
+import { PromptRecord } from './prompt-record'
+import { currentTranscriptOf } from './conversation-follow'
 import { isRestored, onRestoreGateOpen, whenRestored } from './restore-gate'
 import { SessionControl } from './session-control'
 import { cancelCommandEnd, expectCommandEnd, lastProcessChangeAt, runStartedAt } from './session-runs'
@@ -830,6 +832,17 @@ void app.whenReady().then(async () => {
     displayedInFocus,
   })
   let remoteOpenSpec: OpenSpecService | null = null
+  // Whether a key typed into an open question or plan approval ended it (`remote-answer-after-stray-key`).
+  const promptRecord = new PromptRecord({
+    requests: openRequestsOf,
+    lastDecisiveAt,
+    fileOf: (sessionId) => {
+      const window = liveWindow()
+      const source = window ? existingTerminalService(window.webContents.id)?.agentSourceOf(sessionId) : null
+      return source ? currentTranscriptOf(sessionId, source) : null
+    },
+    changed: pokeWait,
+  })
   const remoteService = new RemoteService({
     store: remoteStore,
     output: remoteTerminalOutput,
@@ -841,6 +854,7 @@ void app.whenReady().then(async () => {
       folders: store,
       sessions: sessionStore,
       terminal: existingTerminalService,
+      promptRecord,
       output: remoteTerminalOutput,
       intake: intakeService,
       routing: routingStore,
@@ -894,6 +908,8 @@ void app.whenReady().then(async () => {
     remoteAttention.onWait(sessionId, snapshot)
     // A subagent's stop moves no wait state but can change the background tasks (`remote-background-tasks` D6).
     if (snapshot.state !== previous || snapshot.backgroundChanged) remoteService.listChanged('sessions')
+    // A poke too: a key typed into an open prompt starts its check here.
+    promptRecord.consider(sessionId)
   })
   // A key typed into a session with an open prompt makes that prompt unanswerable from a device, with no agent
   // event to say so: tell its followers now (`remote-protocol`).
@@ -907,7 +923,10 @@ void app.whenReady().then(async () => {
   )
   sessionStore.subscribe(() => remoteService.listChanged('sessions'))
   onPtyChange(() => remoteService.listChanged('sessions'))
-  onSessionEnded((sessionId, how) => remoteService.sessionEnded(sessionId, how))
+  onSessionEnded((sessionId, how) => {
+    promptRecord.forget(sessionId)
+    remoteService.sessionEnded(sessionId, how)
+  })
   store.subscribe(() => remoteService.listChanged('sessions'))
   // A folder that leaves the workspace stops being watched for devices too, and a pending `openspec.changed` for it
   // is dropped. The store tells no difference (it fires on every save), so the previous ids are kept here.

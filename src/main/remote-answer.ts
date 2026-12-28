@@ -1,4 +1,5 @@
 import type { FinishedCall, OpenRequest, Question } from './agent-events'
+import type { RecordState } from './prompt-record'
 import { RemoteError } from './remote-frames'
 
 /**
@@ -30,15 +31,24 @@ import { RemoteError } from './remote-frames'
  * 3. no deciding keystroke (`pty-input.ts`) was typed into the session since its tool call started: a digit,
  *    Enter or Esc may have answered or dismissed it, which reports no event before the tool ends, or at all.
  *    Measured (CLI 2.1.325): after the desktop allowed a command, a device's Esc interrupted it and its `1` stayed
- *    in the input box;
+ *    in the input box. **A key a question or a plan approval is known to have survived does not count**: the agent's
+ *    record still holds its call without a result (`prompt-record.ts`, `remote-answer-after-stray-key`). It is ordinary
+ *    typing then, check 4;
  * 4. nothing else was typed since then either, unless the device sent `despiteTyped`: then nothing since the
  *    desktop received the answer (a keystroke count read on arrival, `remote-answer-despite-typed` D2). Moving keys
- *    can leave the cursor on a text row or another question, so the client warns its user first;
+ *    can leave the cursor on a text row or another question, so the client warns its user first, and the answer starts
+ *    with keys that bring the cursor back (`homingKeys`);
  * 5. its agent reported no other tool start or finish since then (`OpenRequest.stirred`);
  * 6. no earlier answer was written to it (an allowed tool runs for minutes before it closes).
  *
  * The agent waits for its tool-start hook before it shows a prompt, so a prompt that replaced the answered one
  * is known before the next key.
+ *
+ * ## A denial is checked against the agent's record
+ *
+ * Esc can close a transcript view shown over the prompt, also one opened before the prompt appeared, and leave the
+ * prompt open. Reading the session as ready then lets a reply's text and Enter answer it (measured, CLI 2.1.358). So
+ * the request ends only when the record does not say it is still open (`settleDenial`).
  */
 
 /** Tools whose permission prompt was measured to put a one-time approval first. */
@@ -56,6 +66,12 @@ export const CONFIRM_MS = 3000
 
 const ESC = '\x1b'
 const TAB = '\t'
+const UP = '\x1b[A'
+const LEFT = '\x1b[D'
+const END = '\x1b[F'
+
+/** How often a denial looks for its result in the agent's record, for `CONFIRM_MS` at most. */
+export const DENIAL_POLL_MS = 100
 
 export type AnswerDecision = 'allow' | 'deny' | 'answer' | 'approve' | 'approve-auto'
 export const DECISIONS: readonly AnswerDecision[] = ['allow', 'deny', 'answer', 'approve', 'approve-auto']
@@ -64,7 +80,8 @@ export type AnswerOutcome = 'sent' | 'partial' | 'confirmed' | 'mismatch'
 
 /**
  * Why a device may not answer: the first that holds, in this order (`remote-answer-despite-typed` D1). `typed` is
- * last, so it means "only moving keys were typed, and nothing else blocks": the one a client may override.
+ * last, so it means "keys were typed, none of them can have answered or dismissed the prompt, and nothing else blocks":
+ * the one a client may override.
  */
 export type BlockedBy = 'open' | 'size' | 'answered' | 'stirred' | 'decisive' | 'typed'
 
@@ -91,23 +108,37 @@ export function questionsAnswerable(questions: Question[] | null): questions is 
 
 const after = (time: number | null, at: number): boolean => time !== null && time > at
 
+/** Whether a deciding key typed after `at` may have ended the prompt; `cleared` is `PromptRecord.clearedThrough`. */
+const decided = (lastDecisive: number | null, at: number, cleared: number | null): boolean =>
+  after(lastDecisive, at) && !(cleared !== null && lastDecisive !== null && cleared >= lastDecisive)
+
 /** The first block of the first open request, or `null` when a device may answer it (check 2 is the caller's id). */
-export function blockOf(requests: OpenRequest[], lastKeystroke: number | null, lastDecisive: number | null): BlockedBy | null {
+export function blockOf(
+  requests: OpenRequest[],
+  lastKeystroke: number | null,
+  lastDecisive: number | null,
+  cleared: number | null = null,
+): BlockedBy | null {
   const request = requests[0]
   if (requests.length !== 1) return 'open'
   if (kindOf(request) === 'question' && !questionsAnswerable(request.questions)) return 'size'
   if (request.answeredAt !== null) return 'answered'
   if (request.stirred) return 'stirred'
-  if (after(lastDecisive, request.at)) return 'decisive'
+  if (decided(lastDecisive, request.at, cleared)) return 'decisive'
   if (after(lastKeystroke, request.at)) return 'typed'
   return null
 }
 
 /** What a device is told about the open prompt (`conversation.wait`'s `prompt`), or `null`. */
-export function promptView(requests: OpenRequest[], lastKeystroke: number | null, lastDecisive: number | null): PromptView | null {
+export function promptView(
+  requests: OpenRequest[],
+  lastKeystroke: number | null,
+  lastDecisive: number | null,
+  cleared: number | null = null,
+): PromptView | null {
   const request = requests[0]
   if (!request) return null
-  const block = blockOf(requests, lastKeystroke, lastDecisive)
+  const block = blockOf(requests, lastKeystroke, lastDecisive, cleared)
   const answerability: Answerability = block === null ? { answerable: true } : { answerable: false, blockedBy: block }
   const open = requests.length
   switch (kindOf(request)) {
@@ -197,17 +228,43 @@ export function planKeys(request: OpenRequest, decision: AnswerDecision, selecti
   return { keys, expect: { answers } }
 }
 
+/**
+ * The keys that bring a prompt typed into on the desktop back to where an answer's keys expect it
+ * (`remote-answer-after-stray-key` D4; measured, CLI 2.1.358). None of them answers anything.
+ *
+ * End goes to the text row from any option and stays there; Up from it is the last option. Up alone wraps from the first
+ * option onto the text row, and Left does nothing on a text row, hence End, Up before each Left. N Lefts, because the
+ * review is one past the last question. In a several-choice question End does nothing and Up could reach its text row,
+ * so a prompt with one only gets the Lefts.
+ */
+export function homingKeys(request: OpenRequest): string[] {
+  const kind = kindOf(request)
+  // The prompt without plan text has no feedback row.
+  if (kind === 'plan') return request.plan === null ? [] : [END, UP]
+  if (kind !== 'question') return []
+  const questions = request.questions ?? []
+  const many = questions.length > 1
+  if (questions.some((question) => question.multiSelect)) return many ? questions.map(() => LEFT) : []
+  return [...(many ? questions.flatMap(() => [END, UP, LEFT]) : []), END, UP]
+}
+
 export interface AnswerDeps {
   /** Reads the session's events now and returns its open requests (`refreshWait` + `openRequestsOf`). */
   refresh(sessionId: string): OpenRequest[]
   lastKeystrokeAt(sessionId: string): number | null
   lastDecisiveAt(sessionId: string): number | null
+  /** The deciding key the open prompt is known to have survived (`prompt-record.ts`). */
+  clearedThrough(sessionId: string): number | null
   /** How many keystrokes the session received so far (`pty-input.ts` `keystrokeSeq`). */
   keystrokeSeq(sessionId: string): number
   /** Writes one key as an answer's own (`origin: 'answer'`); `false` when the session has no pty. */
   write(sessionId: string, key: string): boolean
   markAnswered(sessionId: string, requestId: string, at: number): void
   dismiss(sessionId: string, requestId: string): void
+  /** The request counts as unanswered again, and its followers are told. */
+  release(sessionId: string, requestId: string): void
+  /** What the agent's record says about a call now. */
+  recordState(sessionId: string, toolUseId: string): Promise<RecordState>
   /** Resolves with the call's end when it arrives within `ms`, else `null`. */
   awaitFinished(sessionId: string, toolUseId: string, ms: number): Promise<FinishedCall | null>
   delay(ms: number): Promise<void>
@@ -218,6 +275,34 @@ function matches(expect: NonNullable<KeyPlan['expect']>, finished: FinishedCall)
   if ('mode' in expect) return finished.permissionMode === expect.mode
   if (!finished.answers) return false
   return Object.entries(expect.answers).every(([question, labels]) => finished.answers?.[question] === labels)
+}
+
+/**
+ * After a denial's Esc: ends the request, unless the agent's record says its prompt is still open. `seq` is the
+ * keystroke count when Esc was written: with a key typed since, a result may be that key's (a plan rejected with
+ * feedback goes on working), so the request is left to the agent's events.
+ */
+async function settleDenial(deps: AnswerDeps, sessionId: string, request: OpenRequest, seq: number): Promise<AnswerOutcome> {
+  // A subagent's record is another file; without a call id there is nothing to look for.
+  if (request.agentId === null && request.toolUseId !== null) {
+    for (let waited = 0; ; waited += DENIAL_POLL_MS) {
+      const state = await deps.recordState(sessionId, request.toolUseId)
+      if (state === 'unknown') break
+      if (state === 'open' && waited < CONFIRM_MS) {
+        await deps.delay(DENIAL_POLL_MS)
+        continue
+      }
+      const open = deps.refresh(sessionId).some((candidate) => candidate.id === request.id)
+      if (state === 'open' || deps.keystrokeSeq(sessionId) !== seq) {
+        deps.release(sessionId, request.id)
+        return 'partial'
+      }
+      if (!open) return 'sent'
+      break
+    }
+  }
+  deps.dismiss(sessionId, request.id)
+  return 'sent'
 }
 
 /**
@@ -239,6 +324,10 @@ export async function writeAnswer(
   const request = first.find((candidate) => candidate.id === promptId)
   if (!request) throw new RemoteError('PROMPT_GONE', 'that prompt is no longer open', { open: first.length })
   const plan = planKeys(request, decision, selections)
+  // Only over typing the client warned about: an untouched prompt's cursor is where the keys expect it.
+  if (decision !== 'deny' && typedThrough !== undefined && after(deps.lastKeystrokeAt(sessionId), request.at)) {
+    plan.keys.unshift(...homingKeys(request))
+  }
 
   for (let index = 0; index < plan.keys.length; index += 1) {
     const requests = index === 0 ? first : deps.refresh(sessionId)
@@ -252,7 +341,7 @@ export async function writeAnswer(
       current?.id === promptId &&
       requests.length === 1 &&
       !current.stirred &&
-      !after(deps.lastDecisiveAt(sessionId), current.at) &&
+      !decided(deps.lastDecisiveAt(sessionId), current.at, deps.clearedThrough(sessionId)) &&
       !typed &&
       (current.answeredAt === null || ours)
     if (!ok) {
@@ -267,7 +356,7 @@ export async function writeAnswer(
     if (index < plan.keys.length - 1) await deps.delay(KEY_GAP_MS)
   }
 
-  if (decision === 'deny') deps.dismiss(sessionId, promptId)
+  if (decision === 'deny') return settleDenial(deps, sessionId, request, deps.keystrokeSeq(sessionId))
   if (!plan.expect || request.toolUseId === null) return 'sent'
   const finished = await deps.awaitFinished(sessionId, request.toolUseId, CONFIRM_MS)
   if (!finished) return 'sent'

@@ -6,10 +6,10 @@ import {
   backgroundOf,
   dismissRequest,
   heldTaskOf,
-  lastTranscriptPathOf,
   markAnswered,
   openRequestsOf,
   refreshWait,
+  releaseAnswered,
   subscribeWait,
   waitStateOf,
 } from './agent-wait'
@@ -17,7 +17,8 @@ import type { FinishedCall, WaitState } from './agent-events'
 import { busyReason } from './hibernation-policy'
 import { keystrokeSeq, lastDecisiveAt, lastKeystrokeAt } from './pty-input'
 import { promptView, writeAnswer } from './remote-answer'
-import { startFollow } from './conversation-follow'
+import type { PromptRecord } from './prompt-record'
+import { currentTranscriptOf, startFollow } from './conversation-follow'
 import { readBriefFor } from './handoff-brief'
 import { lifecycleViewOf } from './handoff-lifecycle-view'
 import { dismissIntake } from './intake-changes'
@@ -45,7 +46,6 @@ import { remoteChange, remoteChanges, remoteSpec, remoteSpecs } from './remote-o
 import { readResultImage, ResultImageIndex } from './remote-result-images'
 import { readChunk, SentFileIndex, type SentFileFs } from './remote-sent-files'
 import { checkTaskLocation, followShellOutput, followSubagent, type TaskFollowDeps, type TaskFs } from './remote-tasks'
-import { transcriptPathFor } from './transcript-follow'
 import type { TranscriptFs } from './transcript-line-index'
 import type { RemoteOutput } from './remote-output'
 import type { FolderView, HostAction, RemoteHost, SessionList, SessionView } from './remote-protocol'
@@ -121,6 +121,8 @@ export interface HostDeps {
   resultImages?: TranscriptFs
   /** The session's current transcript, as the follower finds it; injected for tests. */
   transcriptOf?: (sessionId: string, source: { cwd: string; conversationId: string }) => string
+  /** What the agent's record says about an open prompt (`prompt-record.ts`); without one, nothing is known. */
+  promptRecord?: Pick<PromptRecord, 'clearedThrough' | 'read'>
 }
 
 /** How long a device's submit waits to see the agent start before answering `sent` (`remote-prefill-send` D3). */
@@ -206,8 +208,8 @@ export function createRemoteHost(deps: HostDeps): RemoteHost {
 
   const record = (sessionId: string) => deps.sessions.view().find((entry) => entry.session.id === sessionId)?.session
   const prefills = deps.prefills ?? { of: prefillOf, noteKey: notePrefillKey }
-  const transcriptOf =
-    deps.transcriptOf ?? ((sessionId, source) => lastTranscriptPathOf(sessionId) ?? transcriptPathFor(source.cwd, source.conversationId))
+  const transcriptOf = deps.transcriptOf ?? currentTranscriptOf
+  const promptRecord = deps.promptRecord ?? { clearedThrough: () => null, read: () => Promise.resolve('unknown' as const) }
   /** One scan index per session and kind; a session no longer in the store loses its indexes at the next read. */
   const sentFileIndexes = new Map<string, SentFileIndex>()
   const resultImageIndexes = new Map<string, ResultImageIndex>()
@@ -289,7 +291,7 @@ export function createRemoteHost(deps: HostDeps): RemoteHost {
       let alive = true
       const follow = startFollow(sessionId, source, {
         update: sink.update,
-        wait: (state, pending, requests) => sink.wait(state, pending, promptView(requests, lastKeystrokeAt(sessionId), lastDecisiveAt(sessionId))),
+        wait: (state, pending, requests) => sink.wait(state, pending, promptView(requests, lastKeystrokeAt(sessionId), lastDecisiveAt(sessionId), promptRecord.clearedThrough(sessionId))),
         alive: () => alive,
         skills: (list) => sink.skills(list),
       })
@@ -426,6 +428,7 @@ export function createRemoteHost(deps: HostDeps): RemoteHost {
             },
             lastKeystrokeAt,
             lastDecisiveAt,
+            clearedThrough: (id) => promptRecord.clearedThrough(id),
             keystrokeSeq,
             write: (id, key) => {
               const terminal = service()
@@ -435,6 +438,8 @@ export function createRemoteHost(deps: HostDeps): RemoteHost {
             },
             markAnswered: (id, requestId, at) => void markAnswered(id, requestId, at),
             dismiss: (id, requestId) => void dismissRequest(id, requestId),
+            release: (id, requestId) => void releaseAnswered(id, requestId),
+            recordState: (id, toolUseId) => promptRecord.read(id, toolUseId),
             awaitFinished: (id, toolUseId, ms) =>
               new Promise<FinishedCall | null>((resolve) => {
                 const timer = setTimeout(() => {

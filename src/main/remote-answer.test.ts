@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import type { FinishedCall, OpenRequest, Question } from './agent-events'
-import { type AnswerDeps, blockOf, KEY_GAP_MS, planKeys, promptView, writeAnswer } from './remote-answer'
+import type { RecordState } from './prompt-record'
+import { type AnswerDeps, blockOf, CONFIRM_MS, DENIAL_POLL_MS, homingKeys, KEY_GAP_MS, planKeys, promptView, writeAnswer } from './remote-answer'
 import { RemoteError } from './remote-frames'
 
 const request = (extra: Partial<OpenRequest> = {}): OpenRequest => ({
@@ -114,11 +115,18 @@ function rig(initial: OpenRequest[], finished: FinishedCall | null = null) {
   let seq = 0
   const written: string[] = []
   const dismissed: string[] = []
+  const released: string[] = []
   const between: (() => void)[] = []
+  let cleared: number | null = null
+  /** What the record says at each read; the last one repeats. No record by default. */
+  let record: RecordState[] = ['unknown']
+  let reads = 0
+  const onRead: (() => void)[] = []
   const deps: AnswerDeps = {
     refresh: () => requests,
     lastKeystrokeAt: () => keystroke,
     lastDecisiveAt: () => decisive,
+    clearedThrough: () => cleared,
     keystrokeSeq: () => seq,
     write: (_id, key) => {
       written.push(key)
@@ -128,8 +136,18 @@ function rig(initial: OpenRequest[], finished: FinishedCall | null = null) {
       requests = requests.map((r) => (r.id === requestId ? { ...r, answeredAt: at } : r))
     },
     dismiss: (_id, requestId) => dismissed.push(requestId),
+    release: (_id, requestId) => {
+      released.push(requestId)
+      requests = requests.map((r) => (r.id === requestId ? { ...r, answeredAt: null } : r))
+    },
+    recordState: async () => {
+      reads += 1
+      onRead.shift()?.()
+      return record.length > 1 ? record.shift()! : record[0]
+    },
     awaitFinished: async () => finished,
     delay: async (ms) => {
+      if (ms === DENIAL_POLL_MS) return
       assert.equal(ms, KEY_GAP_MS)
       between.shift()?.()
     },
@@ -139,6 +157,11 @@ function rig(initial: OpenRequest[], finished: FinishedCall | null = null) {
     deps,
     written,
     dismissed,
+    released,
+    reads: () => reads,
+    onRead,
+    clear: (through: number) => (cleared = through),
+    setRecord: (...states: RecordState[]) => (record = states),
     setRequests: (next: OpenRequest[]) => (requests = next),
     /** A moving keystroke at `at`. */
     type: (at: number) => {
@@ -225,6 +248,8 @@ test('a deny writes Esc and closes the request', async () => {
 
 // ── remote-answer-despite-typed ──
 
+const [UP, LEFT, END] = ['\x1b[A', '\x1b[D', '\x1b[F']
+
 test('why a device may not answer: the first block that holds, typing last', () => {
   const asked = (extra: Partial<OpenRequest> = {}) => request({ tool: 'AskUserQuestion', questions: [q('A?', ['x'])], ...extra })
   const big = request({ tool: 'AskUserQuestion', questions: [q('A?', ['1', '2', '3', '4', '5', '6', '7', '8', '9'])] })
@@ -269,9 +294,9 @@ test('despite earlier typing, every decision is written and still confirmed or r
   const cases: [string, OpenRequest, Parameters<typeof writeAnswer>[3], unknown, string[]][] = [
     ['allow', request(), 'allow', undefined, ['1']],
     ['deny', request(), 'deny', undefined, ['\x1b']],
-    ['answer', asked, 'answer', [[1]], ['2']],
-    ['approve', plan, 'approve', undefined, ['2']],
-    ['approve-auto', plan, 'approve-auto', undefined, ['1']],
+    ['answer', asked, 'answer', [[1]], [END, UP, '2']],
+    ['approve', plan, 'approve', undefined, [END, UP, '2']],
+    ['approve-auto', plan, 'approve-auto', undefined, [END, UP, '1']],
   ]
   for (const [label, prompt, decision, selections, keys] of cases) {
     const refused = rig([prompt])
@@ -303,7 +328,7 @@ test('despite earlier typing, a keystroke after the answer arrived withholds the
   later.type(1500)
   later.between.push(() => later.type(2100))
   assert.equal(await writeAnswer(later.deps, 's', 'r1', 'answer', [[0], [1]], later.seq()), 'partial')
-  assert.deepEqual(later.written, ['1'])
+  assert.deepEqual(later.written, [END])
 })
 
 test('despite earlier typing does not lift a deciding key or any other block', async () => {
@@ -327,4 +352,100 @@ test('despite earlier typing does not lift a deciding key or any other block', a
   sized.type(1500)
   await assert.rejects(writeAnswer(sized.deps, 's', 'r1', 'answer', [[0]], sized.seq()), { code: 'NOT_ANSWERABLE' })
   assert.deepEqual(sized.written, [])
+})
+
+// ── remote-answer-after-stray-key ──
+
+const single = (n: number): Question[] => Array.from({ length: n }, (_, i) => q(`Q${i}?`, ['x', 'y']))
+const question = (questions: Question[]) => request({ tool: 'AskUserQuestion', questions })
+const planned = (plan: string | null = 'p') => request({ tool: 'ExitPlanMode', plan })
+
+test('a deciding key the prompt survived is stated as typing; a later one, or another block, is not lifted', () => {
+  const asked = question(single(1))
+  assert.equal(blockOf([asked], 1500, 1500, 1500), 'typed')
+  assert.equal(promptView([asked], 1500, 1500, 1500)?.blockedBy, 'typed')
+  assert.equal(blockOf([asked], 1600, 1600, 1500), 'decisive', 'a later deciding key')
+  assert.equal(blockOf([{ ...asked, stirred: true }], 1500, 1500, 1500), 'stirred')
+  assert.equal(blockOf([{ ...asked, answeredAt: 5 }], 1500, 1500, 1500), 'answered')
+  assert.equal(blockOf([asked, request({ id: 'r2' })], 1500, 1500, 1500), 'open')
+})
+
+test('the keys that bring a prompt back to its first question', () => {
+  assert.deepEqual(homingKeys(question(single(1))), [END, UP])
+  assert.deepEqual(homingKeys(question(single(2))), [END, UP, LEFT, END, UP, LEFT, END, UP])
+  assert.equal(homingKeys(question(single(4))).length, 14)
+  assert.deepEqual(homingKeys(question([q('A?', ['x', 'y']), q('B?', ['u', 'v'], true)])), [LEFT, LEFT])
+  assert.deepEqual(homingKeys(question([q('B?', ['u', 'v'], true)])), [])
+  assert.deepEqual(homingKeys(planned()), [END, UP])
+  assert.deepEqual(homingKeys(planned(null)), [])
+  assert.deepEqual(homingKeys(request()), [])
+})
+
+test('after a stray digit the prompt survived, an answer returns to the first question and is written', async () => {
+  const r = rig([question(single(2))], { toolUseId: 't1', answers: { 'Q0?': 'y', 'Q1?': 'x' }, permissionMode: null })
+  r.decide(1500)
+  await assert.rejects(writeAnswer(r.deps, 's', 'r1', 'answer', [[1], [0]], r.seq()), { code: 'PROMPT_GONE' }, 'not cleared yet')
+  r.clear(1500)
+  await assert.rejects(writeAnswer(r.deps, 's', 'r1', 'answer', [[1], [0]]), { code: 'PROMPT_GONE' }, 'without the flag')
+  assert.equal(await writeAnswer(r.deps, 's', 'r1', 'answer', [[1], [0]], r.seq()), 'confirmed')
+  assert.deepEqual(r.written, [END, UP, LEFT, END, UP, LEFT, END, UP, '2', '1', '1'])
+  assert.equal(r.written.includes('\r'), false)
+})
+
+test('an untouched prompt gets no returning keys, flag or not', async () => {
+  for (const flag of [undefined, 0]) {
+    const r = rig([question(single(2))])
+    await writeAnswer(r.deps, 's', 'r1', 'answer', [[1], [0]], flag)
+    assert.deepEqual(r.written, ['2', '1', '1'])
+  }
+})
+
+test('a deciding key during the returning keys withholds the rest', async () => {
+  const r = rig([question(single(2))])
+  r.decide(1500)
+  r.clear(1500)
+  r.between.push(() => undefined, () => r.decide(2100))
+  assert.equal(await writeAnswer(r.deps, 's', 'r1', 'answer', [[1], [0]], r.seq()), 'partial')
+  assert.deepEqual(r.written, [END, UP])
+})
+
+test('a denial ends the request when the record holds its result', async () => {
+  const r = rig([request()])
+  r.setRecord('open', 'ended')
+  assert.equal(await writeAnswer(r.deps, 's', 'r1', 'deny'), 'sent')
+  assert.deepEqual([r.dismissed, r.released, r.reads()], [['r1'], [], 2])
+})
+
+test('a denial that left the prompt open is partial, and the prompt can be denied again', async () => {
+  for (const prompt of [question(single(1)), planned(), request()]) {
+    const r = rig([prompt])
+    r.setRecord('open')
+    assert.equal(await writeAnswer(r.deps, 's', 'r1', 'deny'), 'partial', prompt.tool)
+    assert.deepEqual([r.dismissed, r.released], [[], ['r1']], prompt.tool)
+    assert.equal(r.reads(), CONFIRM_MS / DENIAL_POLL_MS + 1, 'three seconds of reads')
+    r.setRecord('ended')
+    assert.equal(await writeAnswer(r.deps, 's', 'r1', 'deny'), 'sent')
+    assert.deepEqual(r.written, ['\x1b', '\x1b'])
+    assert.deepEqual(r.dismissed, ['r1'])
+  }
+})
+
+test('a denial with no record to read, or of a subagent, ends the request at once', async () => {
+  const none = rig([request()])
+  assert.equal(await writeAnswer(none.deps, 's', 'r1', 'deny'), 'sent')
+  assert.deepEqual([none.dismissed, none.reads()], [['r1'], 1])
+  for (const extra of [{ agentId: 'sub' }, { toolUseId: null }]) {
+    const r = rig([request(extra)])
+    r.setRecord('open')
+    assert.equal(await writeAnswer(r.deps, 's', 'r1', 'deny'), 'sent')
+    assert.deepEqual([r.dismissed, r.reads()], [['r1'], 0])
+  }
+})
+
+test('a result after a key typed since the denial is not taken as the denial\'s', async () => {
+  const r = rig([planned()])
+  r.setRecord('open', 'ended')
+  r.onRead.push(() => r.decide(2100))
+  assert.equal(await writeAnswer(r.deps, 's', 'r1', 'deny'), 'partial')
+  assert.deepEqual([r.dismissed, r.released], [[], ['r1']])
 })

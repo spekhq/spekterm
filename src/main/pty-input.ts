@@ -3,7 +3,7 @@
  *
  * A device may answer an open permission prompt only while nothing was typed into the session since the
  * prompt's tool call started, or, when its user confirmed a warning, while only moving keys were
- * (`remote-answer-despite-typed`). A prompt answered, dismissed or half-answered on the desktop reports nothing
+ * (`remote-answer-despite-typed`), or keys the agent's record shows the prompt survived (`prompt-record.ts`). A prompt answered, dismissed or half-answered on the desktop reports no event
  * until its tool ends, or nothing at all, but it always took a key. Every pty write goes through
  * `TerminalService.write`, which reports here.
  *

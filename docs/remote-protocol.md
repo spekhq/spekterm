@@ -399,13 +399,19 @@ own, and may contain paths.
 | `size` | a question outside one to four questions of one to eight options |
 | `answered` | a device's answer was written to it (yours too: the first key marks it) |
 | `stirred` | its agent reported other tool activity since it was raised |
-| `decisive` | a **deciding** key was typed into the session since its tool call started: it may have answered or dismissed the prompt on the desktop |
-| `typed` | only **moving** keys were typed since then, and nothing else blocks: the one reason `despiteTyped` lifts (`conversation.answer`) |
+| `decisive` | a **deciding** key was typed into the session since its tool call started: it may have answered or dismissed the prompt on the desktop. On a question or a plan approval it can turn into `typed` about a second later |
+| `typed` | keys were typed since then, none of them can have answered or dismissed the prompt, and nothing else blocks: the one reason `despiteTyped` lifts (`conversation.answer`) |
 
 A **moving** key is an arrow without a modifier, Tab, an ASCII letter or Space; every other key is deciding (a digit,
 Enter, Esc, Shift+Tab, a control character, a modified arrow, punctuation, non-ASCII text, any paste). The split
 follows what was measured (CLI 2.1.325): no moving key answered or dismissed any prompt, while a digit, Enter or Esc
-may have, and an override then acts on something else (see `conversation.answer`). Treat an unknown `blockedBy`
+may have, and an override then acts on something else (see `conversation.answer`).
+
+**A deciding key on a question or a plan approval can turn into `typed`.** The agent records the end of such a prompt at
+once, also of a dismissed one. A second after the key, the desktop looks: when the record holds the prompt's call and no
+result, the prompt survived the key, and an update with `blockedBy: "typed"` follows, with no other change. When it was
+answered or dismissed, or the record cannot be read, it stays `decisive`. A permission prompt always stays `decisive`:
+an allowed tool that is still running looks the same in the record. Treat an unknown `blockedBy`
 value as a block you cannot lift. **`blockedBy` and `despiteTyped` come together**: a desktop that sends
 `blockedBy` honors `despiteTyped`, and one that does not send it ignores the flag, so a client may read the field's
 presence as support for the flag.
@@ -598,28 +604,37 @@ Answers the watched conversation's open prompt (`NOT_WATCHING` otherwise). `prom
   the rest are withheld and the outcome is `partial`.
 - **`despiteTyped`** (`true` or `false`; anything else is `BAD_PARAMS`): with `true`, keys typed into the session
   before the desktop received the call do not withhold this answer, and any key typed after it does (also while the
-  answer waits behind another write to the session). It lifts only `blockedBy: "typed"`: a deciding key and every
-  other block refuse it as without the flag. It applies to every decision, and the outcomes are checked as for any
+  answer waits behind another write to the session). It lifts only `blockedBy: "typed"`: `decisive` and every
+  other block refuse it as without the flag. When keys were typed, a question's answer starts with keys that return to
+  its first question, and an approval of a plan with text with keys that leave the feedback row. It applies to every decision, and the outcomes are checked as for any
   answer. **Send it only after warning the user** (section 9). What the keys did on the desktop is not known to it;
-  measured (CLI 2.1.325, Claude Code's own prompts), a device's keys after moving keys on the desktop:
-  - **land right** when the cursor stayed on a listed option (↑/↓ between options, → or Tab on a single
-    single-choice question, ← on the first question, letters or Space on an option row);
-  - **do not take** when the cursor was left on a text row — a question's "Type something", a plan approval's "Tell
-    Claude what to change", a command prompt's amend field (Tab): the keys become text there, nothing is submitted,
-    the prompt stays open, and the outcome is `sent`;
-  - **submit wrong choices** when the desktop moved to another question of a several-question prompt (or toggled a
-    several-choice option): the outcome is `mismatch` when the agent records it within 3 seconds;
-  - the dismiss key (`deny`) closed the prompt in every state measured, text in a field included.
+  measured (CLI 2.1.358, Claude Code's own prompts), a device's answer after
+  keys on the desktop:
+  - **lands right** on a prompt of single-choice questions, whatever question, option, text row or review the desktop
+    left it on, and on a plan approval with text;
+  - **does not take** when the cursor was left on the text row of a prompt with a several-choice question, or on a command
+    prompt's amend field (Tab): the keys become text there, nothing is submitted, the prompt stays open, and the outcome
+    is `sent`. The same when a transcript view (Ctrl+O) covers the prompt;
+  - **submits other choices than the user's** when options of a several-choice question were toggled on the desktop: they
+    stay toggled, and the device's key for one untoggles it. The outcome is `mismatch` when the agent records it within 3
+    seconds;
+  - **carries text left on the desktop along**: text in a question's text row goes to the agent as a note to that
+    question (the outcome is still `confirmed`), text in a plan's feedback row as a message after the approval.
 
-  After a deciding key the prompt may already be answered: a device's Esc then interrupted the tool the desktop had
-  allowed, and its `1` stayed in the agent's input box, for the next reply. That is why `decisive` is not lifted.
-  Not measured: other tools' prompts after a key (only command, file write and web fetch ones), → or Tab on a single
-  several-choice question, screens a key opens (help, the external editor), and mouse clicks on a prompt.
+  After a deciding key a permission prompt may already be answered: a device's Esc then interrupted the tool the desktop
+  had allowed, and its `1` stayed in the agent's input box, for the next reply. That is why `decisive` is not lifted.
+  Not measured: other tools' prompts after a key (only command, file write and web fetch ones), the external editor, and
+  mouse clicks on a prompt.
 - **Outcomes**: `sent` — every key was written, and that is all it says. `confirmed` / `mismatch` — for a
   question, the answers the agent recorded, and for a plan approval, the permission mode it entered next, match
-  or differ from the choice (checked for up to 3 seconds; otherwise `sent`). `partial` — see above.
+  or differ from the choice (checked for up to 3 seconds; otherwise `sent`). `partial` — see above, or, for a
+  `deny`, that the prompt is still open.
 - After a `deny`, the request is closed; for the agent's own prompt the wait state becomes `ready`, so a reply
   can follow.
+- **A `deny` can be `partial`**: Esc closed something shown over the prompt (a transcript view opened on the desktop, also
+  before the prompt appeared), and for 3 seconds the agent's record still held the prompt's call without a result; or a
+  key was typed on the desktop meanwhile. The request stays open, a reply is refused, and an update states the prompt
+  again, answerable unless something else blocks. Say the prompt was not dismissed, and offer it again.
 - **A prompt dismissed without a key** (for example by the agent itself) can still look open. An answer then
   types into the agent's input box: a digit stays there unsent, and Esc interrupts a working agent. Nothing is
   ever submitted.
@@ -770,7 +785,7 @@ running or not), `NO_TASK`, `BAD_PARAMS`.
 `p`: `{ "sessionId", "data" }` → `r`: `{}`. Written to the session's terminal as typed (`"\r"` is Enter). At most
 64 KiB per call. Error: `NOT_FOUND` (no running process). Prefer `conversation.answer` for a prompt: typed
 input makes the open prompt unanswerable from a device (`blockedBy: "typed"` for moving keys, `"decisive"` for any
-other), and text with Enter typed into a prompt approves it.
+other, until a question or a plan approval is known to have survived it), and text with Enter typed into a prompt approves it.
 
 ### `inbox.list`
 
@@ -1060,8 +1075,9 @@ open (on Android, a foreground service), and reconnect with backoff when the net
     replace the list with the one either carries. Use each grant only with the server it names, never pair through the
     relay, and use a grant only with the credential of the device it was given to.
 22. **Warn the user before `conversation.answer` with `despiteTyped`**, and send it only on their confirmation: keys
-    were typed into that session on the computer, and the answer may then not take, or submit choices they did not
-    make (section 5). After a `sent` outcome, say it could not be confirmed. Offer it only for `blockedBy: "typed"`.
+    were typed into that session on the computer, and the answer may then not take, submit choices they did not make, or
+    carry text left there along (section 5). After a `sent` outcome, say it could not be confirmed. Offer it only for
+    `blockedBy: "typed"`, and keep following the updates: `decisive` can turn into `typed`.
 23. **Show a background task's content as plain text, and resume a shell only from a `next` the desktop sent.** A
     shell's `data` is a program's output and a subagent's entries are the agent's text: render `data` in a terminal
     emulator or as plain text, never as markup, and treat entries as obligation 18 treats a conversation's. Never

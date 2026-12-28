@@ -222,6 +222,12 @@ export function makeStubAgent(
     `dir="${configDir}/projects/$slug"`,
     'mkdir -p "$dir"',
     'tp="$dir/$sid.jsonl"',
+    /*
+      **The input mode is checked, not only set.** `read_loop` turns canonical mode off once, and that set was seen not
+      to hold (a whole section received nothing until a newline, in 2 of 30 sections of one full probe:remote run; each
+      passed alone). The symptom reads as "the product wrote no keys". Turning it off keeps the bytes already waiting.
+    */
+    `(while sleep 0.3; do stty -a < /dev/tty 2>/dev/null | grep -q -- ' icanon' && { stty -icanon min 1 time 0 < /dev/tty 2>/dev/null; }; done) &`,
     sizeLog
       ? `(last=""; while :; do s=$(stty size < /dev/tty 2>/dev/null || echo "0 0"); if [ "$s" != "$last" ]; then printf '%s\\n' "$s" >> "${perSessionDir}/$sid.sizes"; last="$s"; fi; sleep 0.1; done) &`
       : '',

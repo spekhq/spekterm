@@ -550,7 +550,8 @@ agent, tool and input: parallel calls' starts can arrive 1.5 ms apart, before ei
 
 - **Asked nothing** in default mode (CLI 2.1.314): `EnterWorktree` with a `name` (it creates under
   `.claude/worktrees/`), `ExitWorktree` with `keep` or `remove`, and `Skill` for a project skill.
-- A digit picks its option at once, with no Enter. Esc dismisses any prompt and reports **nothing**: the agent's
+- A digit picks its option at once, with no Enter. Esc dismisses any prompt and reports **no event** (but it leaves a
+  record, see "What the conversation record says about a prompt"): the agent's
   own turn ends ("Interrupted"); a question is "declined"; a plan approval leaves the agent in plan mode.
 - After a plan answer, every event carries the mode entered (`permission_mode: "auto"` or `"default"`). That
   is how an answer is confirmed.
@@ -615,13 +616,38 @@ after a CLI upgrade.
   "Interrupted", plan "User rejected Claude's plan").
 - **After the desktop's `1` allowed a 20 s foreground command, a device's Esc interrupted it**, and no event followed:
   the request stays open. A device's `1` instead stayed in the agent's input box for the next reply. Hence a deciding
-  key is a block no override lifts. (`sleep 25` cannot be used for such a row: the CLI moved it to the background.)
+  key is a block no override lifts (on a permission prompt; for questions and plans see the next section). (`sleep 25` cannot be used for such a row: the CLI moved it to the background.)
 - Not measured: Edit, Read, WebSearch, EnterWorktree and MCP prompts after a key; → or Tab on a single several-choice
   question; modified arrows, punctuation (`?` may open a help screen), non-ASCII text outside a text row; screens a
   key opens; mouse clicks on a prompt (a mouse report is not a keystroke, so a prompt answered with the mouse is not
   `decisive`).
 - **The agent turns bracketed paste on** (`BRACKETED_PASTE`, mode 2004, in the CLI's executable), so every paste
   reaches the pty wrapped in `ESC [ 200~ … ESC [ 201~` and is deciding, whatever it holds.
+
+### What the conversation record says about a prompt (`remote-answer-after-stray-key`, CLI 2.1.358, 2026-12-28)
+
+Measured in tmux with a real `claude`, each row once or twice, times after the key. `prompt-record.ts`, `homingKeys` and
+`settleDenial` rest on them: **re-measure after a CLI upgrade**.
+
+- **A question's or a plan approval's call gets its `tool_result` at once, also when it is dismissed**: 0.05–0.10 s after
+  a digit, Enter, Esc, Ctrl+D or the review's Cancel; an error result for a dismissal, for which there is no event.
+  Untouched, or after a key that answered nothing (`?`, Chinese text, a paste, Backspace, one Ctrl+C, Ctrl+O, a digit
+  that answered only the first of two questions), the record holds the `tool_use` line and no result.
+- **A missing result proves nothing by itself**: a wrong path has none either. `open` needs the `tool_use` line.
+- **An allowed command has no result until it ends**, so this cannot tell a running tool from an open prompt. A denied
+  one has its error result at 0.06 s.
+- A plan rejected **with feedback** has the same error result, and the turn goes on: a result is not "ready".
+- **Esc closes the transcript view (Ctrl+O) instead of the prompt under it**, also when the view was opened before the
+  prompt appeared. The desktop then read ready, and a reply's text with Enter was recorded as the question's answer.
+- Where the cursor goes, on a single-choice question: End → the text row, and it stays there; Up from the text row → the
+  last option; Up from the first option wraps to the text row; Home does not leave the text row; **Left does nothing on
+  the text row**. On a several-choice question End does nothing. Hence End, Up before each Left.
+- **Changed since 2.1.325**: a letter on an option row jumps to the text row and becomes text; Space toggles a
+  several-choice option; text left in a question's text row is sent as a note with the option chosen (a plan's feedback
+  text as a message after the approval).
+- **A prompt with one several-choice question cannot be answered from a device**: Tab stops on a Submit row that only
+  Enter presses, and the last `1` toggles the first option. Not fixed here (it needs Enter in an answer).
+- Not measured: how late a result line is on a loaded machine, a subagent's questions, mouse clicks, the external editor.
 
 ### Attachments
 

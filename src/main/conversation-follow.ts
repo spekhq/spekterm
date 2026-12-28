@@ -10,6 +10,14 @@ export interface AgentSource {
   conversationId: string
 }
 
+/**
+ * The session's current transcript: where the agent last reported it, else computed. The one rule for the follow, a
+ * device's file and image reads, and the open prompt's record.
+ */
+export function currentTranscriptOf(sessionId: string, source: AgentSource): string {
+  return lastTranscriptPathOf(sessionId) ?? transcriptPathFor(source.cwd, source.conversationId)
+}
+
 /** Where a follow delivers: the desktop's renderer, or a remote connection (`remote-protocol`). */
 export interface FollowSink {
   update(update: FollowUpdate): void
@@ -74,7 +82,7 @@ export function startFollow(sessionId: string, source: AgentSource | null, sink:
   // 算出來的位置是初始值；事件帶來的 `transcript_path` 一旦到達即取代它。
   // An event may already have relocated it while no view was open: the wait state is drained for
   // every running claude session (`session-hibernation`), so start from the last reported location.
-  follower.relocate(lastTranscriptPathOf(sessionId) ?? transcriptPathFor(source.cwd, source.conversationId))
+  follower.relocate(currentTranscriptOf(sessionId, source))
   return {
     sessionId,
     stop: () => {

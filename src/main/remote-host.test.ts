@@ -4,9 +4,10 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { heldWait } from './agent-events'
-import { clearWait, foldDrain, resetTasks } from './agent-wait'
+import { clearWait, foldDrain, observeWaits, openRequestsOf, pokeWait, resetTasks } from './agent-wait'
+import { PromptRecord } from './prompt-record'
 import type { PrefillView } from './intake-prefill'
-import { forgetInput, noteWrite } from './pty-input'
+import { forgetInput, lastDecisiveAt, noteWrite } from './pty-input'
 import { runQueued } from './remote-conversation'
 import { createRemoteHost, type HostDeps } from './remote-host'
 import { seenMarks } from './wait-seen'
@@ -695,6 +696,57 @@ test('the baseline is read when the answer arrives: a keystroke while it waits i
   await assert.rejects(answered, { code: 'PROMPT_GONE' })
   assert.deepEqual(writes, [])
   clearWait('a')
+})
+
+// ── remote-answer-after-stray-key ──
+
+test('a digit typed into an open question blocks a device until the record shows the question survived it', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'host-record-')))
+  const file = path.join(root, 'conversation.jsonl')
+  fs.writeFileSync(file, `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'AskUserQuestion', input: {} }] } })}\n`)
+  const promptRecord = new PromptRecord({ requests: openRequestsOf, lastDecisiveAt, fileOf: () => file, changed: pokeWait })
+  const off = observeWaits((sessionId) => promptRecord.consider(sessionId))
+  const writes: string[] = []
+  const terminal = () => ({
+    liveSessionIds: () => ['a'],
+    sizeOf: () => ({ cols: 120, rows: 40 }),
+    write: (_id: string, data: string) => void writes.push(data),
+    agentSourceOf: () => ({ cwd: root, conversationId: 'c' }),
+  })
+  const { host: h } = host({ promptRecord, terminal, delay: async () => undefined } as never)
+  const questions = [{ question: 'A?', header: 'A', multiSelect: false, options: [{ label: 'x', description: '' }, { label: 'y', description: '' }] }]
+  const at = Date.now() - 5000
+  const request = { id: 'r1', toolUseId: 't1', agentId: null, tool: 'AskUserQuestion', arg: null, questions, plan: null, at, answeredAt: null, stirred: false }
+  foldDrain('a', { held: { ...heldWait('busy'), requests: [request] }, transcriptPath: file, count: 0, turnEnded: false, sessionStarted: false, choicesRaised: [], finished: [] } as never)
+  forgetInput('a')
+  const reasons: (string | undefined)[] = []
+  let typed!: () => void
+  const becameTyped = new Promise<void>((resolve) => (typed = resolve))
+  const follow = h.followConversation('a', {
+    update: () => undefined,
+    wait: (_state: unknown, _pending: unknown, prompt: { blockedBy?: string } | null) => {
+      reasons.push(prompt?.blockedBy)
+      if (prompt?.blockedBy === 'typed') typed()
+    },
+    skills: () => undefined,
+    status: () => undefined,
+  } as never)
+  try {
+    noteWrite('a', '1')
+    pokeWait('a')
+    assert.equal(reasons.at(-1), 'decisive')
+    await assert.rejects(h.answer('a', 'a', 'r1', 'answer', [[1]], true), { code: 'PROMPT_GONE' })
+    await becameTyped
+    assert.equal(await h.answer('a', 'a', 'r1', 'answer', [[1]], true), 'sent')
+    assert.deepEqual(writes, ['\x1b[F', '\x1b[A', '2'])
+  } finally {
+    if (follow && follow !== 'none') follow.stop()
+    off()
+    promptRecord.forget('a')
+    clearWait('a')
+    forgetInput('a')
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('watching a task: D2\'s order of refusals, then the kind, and only a held task of this process', async () => {

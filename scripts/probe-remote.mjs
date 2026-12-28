@@ -1966,11 +1966,118 @@ async function runAttachments(_mode, _config, context) {
   await app.close()
 }
 
+/** Appends lines to the conversation record the stub writes: a prompt's call, and how it ended. */
+function recordOf(configDir, conv) {
+  const projects = join(configDir, 'projects')
+  const file = readdirSync(projects).map((slug) => join(projects, slug, `${conv}.jsonl`)).find((path) => existsSync(path))
+  const append = (line) => appendFileSync(file, `${JSON.stringify(line)}\n`)
+  const at = '2026-12-28T00:00:00.000Z'
+  return {
+    call: (id, name) => append({ type: 'assistant', uuid: `u-${id}`, timestamp: at, message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input: {} }] } }),
+    dismissed: (id) => append({ type: 'user', uuid: `d-${id}`, timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: 'rejected' }] } }),
+  }
+}
+
+/** Past the settle time of `prompt-record.ts` (1 s) and its push: a prompt still `decisive` then was not cleared. */
+const PAST_SETTLE_MS = 2_000
+
+/** remote-answer-after-stray-key: a key typed into an open question, judged by the agent's record. */
+async function runAnswerRecord(_mode, _config, context) {
+  const repos = makeRepos()
+  const profile = seedProfile(repos, { remote: { enabled: true, port: LISTEN_A } })
+  const { app, stub, configDir } = await start(context, profile)
+  const { client } = await phone(app)
+  const { sessionId, conv } = await watchedAgent(client, profile, stub)
+  const record = recordOf(configDir, conv)
+  const questions = ['Fruit?', 'Color?'].map((question) => ({
+    question, header: question, multiSelect: false, options: [{ label: 'One', description: '' }, { label: 'Two', description: '' }],
+  }))
+  const ask = async (id) => {
+    const from = client.events.length
+    record.call(id, 'AskUserQuestion')
+    fireEvent(profile, sessionId, { hook_event_name: 'PreToolUse', tool_name: 'AskUserQuestion', tool_use_id: id, tool_input: { questions } })
+    fireEvent(profile, sessionId, { hook_event_name: 'PermissionRequest', tool_name: 'AskUserQuestion', tool_input: { questions } })
+    return client.waitEvent('conversation.wait', { from, match: (d) => d.prompt?.kind === 'question' && d.prompt.answerable, timeoutMs: 10_000, label: `the question ${id}` })
+  }
+  const reason = (from, value) =>
+    client.waitEvent('conversation.wait', { from, match: (d) => d.prompt?.blockedBy === value, timeoutMs: 10_000, label: `blocked by ${value}` })
+
+  // A stray digit: blocked, then answerable after a warning, with no agent event in between.
+  const first = await ask('sq1')
+  const strayFrom = client.events.length
+  await call(client, 'terminal.input', { sessionId, data: '1' })
+  const blocked = await reason(strayFrom, 'decisive')
+  const lifted = await reason(strayFrom, 'typed')
+  check(
+    results,
+    'a digit typed into an open question states a deciding key, then only typing once the record shows the question open',
+    Boolean(blocked) && lifted?.d.prompt.id === first?.d.prompt.id && lifted.d.prompt.answerable === false,
+    JSON.stringify({ blocked: blocked?.d.prompt.blockedBy, lifted: lifted?.d.prompt.blockedBy }),
+  )
+  const before = (await settledReceived(stub, conv)).length
+  const blocksBefore = stub.sessionBlocks(conv).length
+  const answering = call(client, 'conversation.answer', {
+    sessionId, promptId: first?.d.prompt.id, decision: 'answer', selections: [[1], [0]], despiteTyped: true,
+  })
+  const homed = '\x1b[F\x1b[A\x1b[D\x1b[F\x1b[A\x1b[D\x1b[F\x1b[A211'
+  await pollFor({ read: () => received(stub, conv).length - before, settled: (n) => n >= homed.length, timeoutMs: 10_000, label: 'the answer written' })
+  fireEvent(profile, sessionId, {
+    hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', tool_use_id: 'sq1', tool_input: { questions, answers: { 'Fruit?': 'Two', 'Color?': 'One' } },
+  })
+  const answered = await answering
+  const keys = received(stub, conv).slice(before)
+  check(
+    results,
+    'an answer after a stray digit first returns to the first question, one write per key and no submit key, and is confirmed',
+    keys === homed && stub.sessionBlocks(conv).length - blocksBefore === 11 && answered.r?.outcome === 'confirmed',
+    JSON.stringify({ keys, blocks: stub.sessionBlocks(conv).length - blocksBefore, answer: answered.r ?? answered.e }),
+  )
+
+  // Dismissed on the desktop: the record holds the result, no event follows, and the block stays.
+  const second = await ask('sq2')
+  record.dismissed('sq2')
+  const dismissedFrom = client.events.length
+  await call(client, 'terminal.input', { sessionId, data: '\x1b' })
+  await reason(dismissedFrom, 'decisive')
+  await sleep(PAST_SETTLE_MS)
+  const waits = client.events.slice(dismissedFrom).filter((e) => e.k === 'conversation.wait')
+  const over = await call(client, 'conversation.answer', { sessionId, promptId: second?.d.prompt.id, decision: 'deny', despiteTyped: true })
+  check(
+    results,
+    'a question dismissed on the desktop stays blocked by a deciding key past the settle time, and an answer is refused',
+    waits.length > 0 && waits.every((e) => e.d.prompt?.blockedBy === 'decisive') && over.e?.code === 'PROMPT_GONE',
+    JSON.stringify({ waits: waits.map((e) => e.d.prompt?.blockedBy), e: over.e }),
+  )
+  fireEvent(profile, sessionId, { hook_event_name: 'Stop' })
+
+  // A denial whose Esc closed something else: still open, still a choice, and deniable again.
+  const third = await ask('sq3')
+  const escBefore = (await settledReceived(stub, conv)).length
+  const deniedFrom = client.events.length
+  const denied = await call(client, 'conversation.answer', { sessionId, promptId: third?.d.prompt.id, decision: 'deny' })
+  const again = await client.waitEvent('conversation.wait', {
+    from: deniedFrom, match: (d) => d.prompt?.id === third?.d.prompt.id && d.prompt.answerable === true, timeoutMs: 5_000, label: 'answerable again',
+  }).catch(() => null)
+  const reply = await call(client, 'conversation.send', { sessionId, text: 'INTO-PROMPT' })
+  record.dismissed('sq3')
+  const readyFrom = client.events.length
+  const deniedAgain = await call(client, 'conversation.answer', { sessionId, promptId: third?.d.prompt.id, decision: 'deny' })
+  const ready = await client.waitEvent('conversation.wait', { from: readyFrom, match: (d) => d.state === 'ready' && d.prompt === null, timeoutMs: 5_000, label: 'ready' }).catch(() => null)
+  const escapes = (await settledReceived(stub, conv, escBefore + 2)).slice(escBefore)
+  check(
+    results,
+    'a denial that left the question open is partial, refuses a reply, and can be sent again',
+    denied.r?.outcome === 'partial' && Boolean(again) && Boolean(reply.e) && deniedAgain.r?.outcome === 'sent' && Boolean(ready) && escapes === '\x1b\x1b',
+    JSON.stringify({ denied: denied.r ?? denied.e, again: Boolean(again), reply: reply.r ?? reply.e, deniedAgain: deniedAgain.r ?? deniedAgain.e, ready: Boolean(ready), escapes }),
+  )
+  await app.close()
+}
+
 /** remote-protocol: the open prompt in the wait updates, and answers to it. */
 async function runAnswer(_mode, _config, context) {
   const repos = makeRepos()
   const profile = seedProfile(repos, { remote: { enabled: true, port: LISTEN_A } })
-  const { app, stub } = await start(context, profile)
+  const { app, stub, configDir } = await start(context, profile)
   const { client } = await phone(app)
   const { sessionId, conv } = await watchedAgent(client, profile, stub)
   const ask = (tool, id, input, extra = {}) => {
@@ -2080,6 +2187,8 @@ async function runAnswer(_mode, _config, context) {
   fireEvent(profile, sessionId, { hook_event_name: 'Stop' })
 
   // A moving key, then a deciding one: the reason changes with no agent event, and the override cannot lift it.
+  // The record holds the command's call and no result, as while it runs: that must not clear a permission prompt's key.
+  recordOf(configDir, conv).call('b5', 'Bash')
   const dp = promptWhere((p) => p.tool === 'Bash' && p.arg === 'deciding', 'the deciding prompt')
   ask('Bash', 'b5', { command: 'deciding' })
   const deciding = await dp
@@ -2089,12 +2198,14 @@ async function runAnswer(_mode, _config, context) {
   const digitFrom = client.events.length
   await call(client, 'terminal.input', { sessionId, data: '5' })
   const decided = await client.waitEvent('conversation.wait', { from: digitFrom, match: (d) => d.prompt?.blockedBy === 'decisive', timeoutMs: 10_000, label: 'decisive after a digit' })
+  await sleep(PAST_SETTLE_MS)
   const beforeDecided = (await settledReceived(stub, conv)).length
+  const liftedLater = client.events.slice(client.events.indexOf(decided) + 1).some((e) => e.d?.prompt?.blockedBy === 'typed')
   const overDecided = await call(client, 'conversation.answer', { sessionId, promptId: deciding?.d.prompt.id, decision: 'deny', despiteTyped: true })
   check(
     results,
     'an arrow states typing, a digit after it states a deciding key, and an answer despite typing is then refused as gone with nothing written',
-    Boolean(moved) && decided?.d.prompt.answerable === false && overDecided.e?.code === 'PROMPT_GONE' &&
+    Boolean(moved) && decided?.d.prompt.answerable === false && overDecided.e?.code === 'PROMPT_GONE' && !liftedLater &&
       (await settledReceived(stub, conv)).length === beforeDecided,
     JSON.stringify({ moved: moved?.d.prompt.blockedBy, decided: decided?.d.prompt.blockedBy, e: overDecided.e }),
   )
@@ -3525,6 +3636,7 @@ const SECTIONS = [
   { name: 'runRename', run: runRename },
   { name: 'runAttachments', run: runAttachments },
   { name: 'runAnswer', run: runAnswer },
+  { name: 'runAnswerRecord', run: runAnswerRecord },
   { name: 'runHibernateClose', run: runHibernateClose },
   { name: 'runHibernateCloseConversation', run: runHibernateCloseConversation },
   { name: 'runWatchEndAutoHibernate', run: runWatchEndAutoHibernate },

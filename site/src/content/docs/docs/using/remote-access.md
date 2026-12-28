@@ -84,12 +84,16 @@ prompt is waiting. Answer those on the computer.
 If you typed into that session on your computer since the prompt appeared, the phone says so:
 
 - **You only moved** (arrow keys, Tab, letters or Space): a phone app that supports this warns you and can
-  still answer once you confirm. Your keys may have moved the prompt, so the answer may not take (if the cursor
-  was left in a "Type something" or feedback field, the keys become text there and nothing is sent), or may pick
-  the wrong options (if you switched to another question). The phone tells you when the answer could not be
+  still answer once you confirm. spekterm first goes back to the first question, so switching questions does not mix
+  up your answers. But if the question allows several choices, options already ticked on the computer stay ticked and
+  the wrong ones may be sent. Text left in a text field there goes along with your answer. The phone tells you when the answer could not be
   confirmed; check the computer.
 - **You pressed anything else** (a number, Enter, Esc, a paste…): the prompt may already be answered or
-  dismissed on the computer, so the phone does not answer it. Check the computer.
+  dismissed on the computer. For a question or a plan, spekterm checks that after a second; if it is still open, you
+  can answer as above. A permission prompt stays blocked on the phone. Check the computer.
+
+If a denial from the phone did not close the prompt (for example, because the full transcript was open on the computer),
+the phone says so and you can try again.
 
 ### Sending an inbox item's prompt from the phone
 

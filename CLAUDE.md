@@ -174,7 +174,11 @@ OpenSpec 結構的側欄，讓使用者不必另外開 IDE 就能一邊駕駛 ag
     arrows, Tab, ASCII letters, Space — measured to answer nothing) can be overridden by an answer sent `despiteTyped`
     after the phone warns its user (`blockedBy: "typed"`); every other key is deciding (`"decisive"`), a block no
     override lifts, because the desktop's digit or Esc may already have answered the prompt and a device's Esc then
-    interrupts the allowed tool. A key not measured goes to the deciding class. Every open request is tracked (`agent-events.ts`): a background subagent's prompt keeps the
+    interrupts the allowed tool. A key not measured goes to the deciding class. **On a question or a plan approval the
+    block lifts** (`prompt-record.ts`, `remote-answer-after-stray-key`): their call gets its result in the transcript as
+    soon as the prompt ends, so the call with no result a second after the key reads `typed`; never apply that to a
+    permission prompt, whose allowed tool has no result while it runs. A denial also waits for that result, because Esc
+    may close a transcript view over the prompt, and "ready" would let a reply answer it. Every open request is tracked (`agent-events.ts`): a background subagent's prompt keeps the
     state on awaiting-choice through the agent's own `Stop`. Attachments go only into
     `<userData>/remote-attachments` under desktop-chosen names; agents read it through an injected `Read` rule.
     The key plans and event orders are measured (`docs/lessons/transcript.md`): re-measure on a CLI upgrade.
