@@ -36,7 +36,7 @@ const code = (fn: () => unknown): string => {
   return 'no error'
 }
 
-test('key plans match the measured screens, and none contains Enter', () => {
+test('key plans match the measured screens, and only the lone several-choice question\'s holds Enter, last', () => {
   const plans = [
     planKeys(request(), 'allow'),
     planKeys(request(), 'deny'),
@@ -53,9 +53,12 @@ test('key plans match the measured screens, and none contains Enter', () => {
   ]
   assert.deepEqual(
     plans.map((plan) => plan.keys),
-    [['1'], ['\x1b'], ['2'], ['2', '1', '3', '\t', '1'], ['2', '\t', '1'], ['2'], ['1'], ['1']],
+    [['1'], ['\x1b'], ['2'], ['2', '1', '3', '\t', '1'], ['\x1b[D', '\t', '\x1b[A', '\x1b[A', '2', '\t', '\r'], ['2'], ['1'], ['1']],
   )
-  for (const plan of plans) assert.ok(!plan.keys.some((key) => key.includes('\r')), JSON.stringify(plan.keys))
+  for (const plan of plans) {
+    const keys = plan === plans[4] ? plan.keys.slice(0, -1) : plan.keys
+    assert.ok(!keys.some((key) => key.includes('\r')), JSON.stringify(plan.keys))
+  }
   assert.deepEqual(plans[3].expect, { answers: { 'Fruit?': 'Banana', 'Toppings?': 'Salt, Honey' } })
   assert.deepEqual(plans[5].expect, { mode: 'default' })
   assert.deepEqual(plans[6].expect, { mode: 'auto' })
@@ -448,4 +451,88 @@ test('a result after a key typed since the denial is not taken as the denial\'s'
   r.onRead.push(() => r.decide(2100))
   assert.equal(await writeAnswer(r.deps, 's', 'r1', 'deny'), 'partial')
   assert.deepEqual([r.dismissed, r.released], [[], ['r1']])
+})
+
+// ── remote-answer-lone-multi-select ──
+
+const several = (extra: Partial<OpenRequest> = {}) =>
+  request({ tool: 'AskUserQuestion', questions: [q('A?', ['x', 'y', 'z'], true)], ...extra })
+const HOME = [LEFT, '\t', UP, UP]
+const LONE = [...HOME, '1', '3', '\t', '\r']
+const answerLone = (r: ReturnType<typeof rig>, through?: number) => writeAnswer(r.deps, 's', 'r1', 'answer', [[0, 2]], through)
+
+test('one several-choice question is submitted with Enter, the record read before every key', async () => {
+  const r = rig([several()], { toolUseId: 't1', answers: { 'A?': 'x, z' }, permissionMode: null })
+  r.setRecord('open')
+  assert.equal(await answerLone(r), 'confirmed')
+  assert.deepEqual(r.written, LONE)
+  assert.equal(r.reads(), LONE.length)
+  // Typed into and warned about: the same keys, no second set of returning keys.
+  const typed = rig([several()], { toolUseId: 't1', answers: { 'A?': 'z' }, permissionMode: null })
+  typed.setRecord('open')
+  typed.type(1500)
+  assert.equal(await answerLone(typed, typed.seq()), 'mismatch')
+  assert.deepEqual(typed.written, LONE)
+})
+
+test('one several-choice question whose record does not say open is refused before its first key', async () => {
+  const cases: [string, RecordState, Partial<OpenRequest>, string][] = [
+    ['ended', 'ended', {}, 'PROMPT_GONE'],
+    ['unknown', 'unknown', {}, 'NOT_ANSWERABLE'],
+    ['a subagent', 'open', { agentId: 'sub' }, 'NOT_ANSWERABLE'],
+    ['no call id', 'open', { toolUseId: null }, 'NOT_ANSWERABLE'],
+  ]
+  for (const [label, state, extra, code] of cases) {
+    const r = rig([several(extra)])
+    r.setRecord(state)
+    await assert.rejects(answerLone(r), { code }, label)
+    assert.deepEqual(r.written, [], label)
+    assert.equal(r.deps.refresh('s')[0].answeredAt, null, `${label}: not marked answered`)
+  }
+  // Typed into without the flag: gone, whatever the record says.
+  const typed = rig([several()])
+  typed.type(1500)
+  await assert.rejects(answerLone(typed), { code: 'PROMPT_GONE' })
+})
+
+test('a prompt that ended while its answer was written gets no further key', async () => {
+  for (const state of ['ended', 'unknown'] as const) {
+    for (let kept = 1; kept < LONE.length; kept += 1) {
+      const r = rig([several()])
+      r.setRecord(...Array<RecordState>(kept).fill('open'), state)
+      assert.equal(await answerLone(r), 'partial')
+      assert.deepEqual(r.written, LONE.slice(0, kept), `${state} after ${kept}`)
+    }
+  }
+})
+
+test('what changed while the record was read withholds the key', async () => {
+  const changes: [string, (r: ReturnType<typeof rig>) => void][] = [
+    ['a key typed', (r) => r.type(2100)],
+    ['a second request', (r) => r.setRequests([several({ answeredAt: r.written.length ? 2000 : null }), request({ id: 'r2' })])],
+    ['the request closed', (r) => r.setRequests([])],
+  ]
+  for (const [label, change] of changes) {
+    const first = rig([several()])
+    first.setRecord('open')
+    first.onRead.push(() => change(first))
+    await assert.rejects(answerLone(first), { code: 'PROMPT_GONE' }, label)
+    assert.deepEqual(first.written, [], label)
+
+    const last = rig([several()])
+    last.setRecord('open')
+    last.onRead.push(...LONE.slice(1).map(() => () => undefined), () => change(last))
+    assert.equal(await answerLone(last), 'partial', label)
+    assert.deepEqual(last.written, LONE.slice(0, -1), `${label}: no Enter`)
+  }
+})
+
+test('every key written and the question still open is partial, not given back; without a record of it, sent', async () => {
+  const open = rig([several()])
+  open.setRecord('open')
+  assert.equal(await answerLone(open), 'partial')
+  assert.deepEqual([open.written, open.released], [LONE, []])
+  const ended = rig([several()])
+  ended.setRecord(...Array<RecordState>(LONE.length).fill('open'), 'ended')
+  assert.equal(await answerLone(ended), 'sent')
 })

@@ -591,14 +591,15 @@ Answers the watched conversation's open prompt (`NOT_WATCHING` otherwise). `prom
 |---|---|---|
 | `allow` | a permission prompt with `canAllow` | `1` (the one-time "Yes") |
 | `deny` | any prompt | Esc: the prompt is dismissed (a question declined; a plan approval leaves the agent in plan mode) |
-| `answer` | a question with `answerable`, with `selections` | per question: a single choice → its digit; several choices → each digit, then Tab; then `1` on the review, unless it is one single-choice question |
+| `answer` | a question with `answerable`, with `selections` | per question: a single choice → its digit; several choices → each digit, then Tab; then `1` on the review, unless it is one single-choice question. **Exactly one several-choice question**: keys that put the cursor on an option, each digit, Tab, Enter |
 | `approve` | a plan approval | `2` ("Yes, manually approve edits"), or `1` ("Yes, and switch to default") without a plan |
 | `approve-auto` | a plan approval with a plan | `1` ("Yes, and use auto mode") |
 
 - `selections`: one entry per question, as option indexes from 0: exactly one for a single-choice question,
   one or more distinct ones for a several-choice question. Anything else is `BAD_PARAMS`; a decision that does
   not fit the prompt is `NOT_ANSWERABLE`.
-- **No answer contains the submit key**, and the keys are written one at a time, 250 ms apart. Before every key
+- **No answer contains the submit key, except the one to a prompt of exactly one several-choice question**, which the
+  agent submits with nothing else (see below). The keys are written one at a time, 250 ms apart. Before every key
   the desktop reads the agent's events again and writes the key only while the prompt is still answerable (see
   `Prompt.answerable`). If the first key is withheld, the answer is refused `PROMPT_GONE`; if a later one is,
   the rest are withheld and the outcome is `partial`.
@@ -612,19 +613,26 @@ Answers the watched conversation's open prompt (`NOT_WATCHING` otherwise). `prom
   keys on the desktop:
   - **lands right** on a prompt of single-choice questions, whatever question, option, text row or review the desktop
     left it on, and on a plan approval with text;
-  - **does not take** when the cursor was left on the text row of a prompt with a several-choice question, or on a command
+  - **does not take** when the cursor was left on the text row of a prompt of several questions with a several-choice one, or on a command
     prompt's amend field (Tab): the keys become text there, nothing is submitted, the prompt stays open, and the outcome
     is `sent`. The same when a transcript view (Ctrl+O) covers the prompt;
   - **submits other choices than the user's** when options of a several-choice question were toggled on the desktop: they
     stay toggled, and the device's key for one untoggles it. The outcome is `mismatch` when the agent records it within 3
     seconds;
   - **carries text left on the desktop along**: text in a question's text row goes to the agent as a note to that
-    question (the outcome is still `confirmed`), text in a plan's feedback row as a message after the approval.
+    question (the outcome is still `confirmed`), or as one more choice of a lone several-choice question (`mismatch`), and
+    text in a plan's feedback row as a message after the approval.
 
   After a deciding key a permission prompt may already be answered: a device's Esc then interrupted the tool the desktop
   had allowed, and its `1` stayed in the agent's input box, for the next reply. That is why `decisive` is not lifted.
   Not measured: other tools' prompts after a key (only command, file write and web fetch ones), the external editor, and
   mouse clicks on a prompt.
+- **A prompt of exactly one several-choice question** ends with Enter, so the desktop reads the agent's record before
+  every key and writes it only while the record holds the question's call and no result. Before the first key, a result
+  is `PROMPT_GONE`, and a record that does not show the call is `NOT_ANSWERABLE` (nothing is written; it can be tried
+  again); before a later key either is `partial`. When every key was written and 3 seconds later the record still shows
+  the question open, the outcome is `partial` too: finish it on the desktop. **Options ticked with the mouse are not
+  known to the desktop**: no `blockedBy` warns of them, and a wrong answer shows only as `mismatch`.
 - **Outcomes**: `sent` — every key was written, and that is all it says. `confirmed` / `mismatch` — for a
   question, the answers the agent recorded, and for a plan approval, the permission mode it entered next, match
   or differ from the choice (checked for up to 3 seconds; otherwise `sent`). `partial` — see above, or, for a
@@ -637,7 +645,8 @@ Answers the watched conversation's open prompt (`NOT_WATCHING` otherwise). `prom
   again, answerable unless something else blocks. Say the prompt was not dismissed, and offer it again.
 - **A prompt dismissed without a key** (for example by the agent itself) can still look open. An answer then
   types into the agent's input box: a digit stays there unsent, and Esc interrupts a working agent. Nothing is
-  ever submitted.
+  submitted, with one exception: when a lone several-choice question ends without a key in the moment between the
+  desktop's look at the record and the Enter, what the box holds is sent, at worst an earlier prompt with the digits.
 - Answers and replies to one session are written one at a time.
 
 ### `attachments.put`

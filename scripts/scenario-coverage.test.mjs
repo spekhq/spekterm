@@ -95,6 +95,7 @@ const COVERED_CHANGES = [
   'remote-background-task-detail',
   'agent-sent-handoff',
   'remote-answer-after-stray-key',
+  'remote-answer-lone-multi-select',
 ]
 
 /** change 的所在 —— 封存後它會搬到 `archive/` 之下，兩處都找。 */
@@ -3790,6 +3791,17 @@ export const TABLE = [
     'keep the request on unknown', 'unit: remote-answer.test.ts; probe:remote runAnswer denies a prompt whose call the record does not hold'],
   ['A denial written for a device that did not close the prompt keeps the agent waiting', 'a denial that left the question open is partial, refuses a reply, and can be sent again', false,
     'dismiss unconditionally (**Ran**: red)', 'probe:remote runAnswerRecord: the refused reply is the waiting state'],
+  // ── remote-answer-lone-multi-select: remote-protocol (MODIFIED; unchanged names keep their rows above) ──
+  ['A prompt of one several-choice question is submitted', 'one several-choice question is submitted: onto an option, the digits, Tab and Enter', false,
+    'end the plan with the old `1`', 'probe:remote runAnswerRecord; unit: remote-answer.test.ts. That Enter submits in the real agent is measured, not automated (docs/lessons/transcript.md)'],
+  ['The rest of an answer is withheld when the prompt ended meanwhile', 'a prompt that ended while its answer was written gets no further key', false,
+    'read the record before Enter only (**Ran**: red); do not read it before Enter (**Ran**: red)', 'unit: remote-answer.test.ts, at every key'],
+  ['One several-choice question that already ended is refused as gone', 'one several-choice question that ended is refused as gone, with no key written', false,
+    'do not read the record before the first key (**Ran**: red)', 'probe:remote runAnswerRecord; unit: remote-answer.test.ts, remote-host.test.ts'],
+  ['A submit key that did not submit is reported', 'every key written and the question still open is partial, not given back', false,
+    'drop the read after the last key (**Ran**: red)', 'unit: remote-answer.test.ts'],
+  ['One several-choice question without a record to read is refused', 'one several-choice question whose record does not say open is refused before its first key', false,
+    'do not read the record before the first key (**Ran**: red)', 'unit: remote-answer.test.ts, which also checks the request is not marked answered'],
   // ── quick-replies: quick-replies (ADDED), terminal-preferences (MODIFIED; the unchanged names keep their rows above) ──
   // Probe sections: probe:agent-view runQuickReplies (send and gate) and runQuickReplySettings (row, list, Settings).
   // "**Ran**" = the control group was run on the probe section and turned the named assertion red (tasks.md 5.1).

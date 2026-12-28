@@ -189,6 +189,21 @@ test('a record that cannot answer yet is asked again, five times at most', async
   assert.equal(never.record.clearedThrough('s'), null)
 })
 
+test('an open prompt\'s record keeps its place between reads; a closed one\'s is dropped', async () => {
+  const r = rig([text('x'.repeat(5000)), use('t1')])
+  assert.equal(await r.record.read('s', 't1'), 'open')
+  const first = r.record.bytesScanned('s') as number
+  r.record.consider('s')
+  // The total alone cannot tell: a dropped record read again from the start adds up to the same number.
+  assert.equal(r.record.bytesScanned('s'), first, 'still held')
+  r.append(result('t1'))
+  assert.equal(await r.record.read('s', 't1'), 'ended')
+  assert.equal((r.record.bytesScanned('s') as number) - first, JSON.stringify(result('t1')).length + 1, 'only what was appended')
+  r.setRequests([])
+  r.record.consider('s')
+  assert.equal(r.record.bytesScanned('s'), null)
+})
+
 test('a closed prompt and an ended process drop the check', () => {
   const r = rig([use('t1')])
   r.decide(1500)

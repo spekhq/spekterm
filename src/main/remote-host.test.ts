@@ -698,6 +698,36 @@ test('the baseline is read when the answer arrives: a keystroke while it waits i
   clearWait('a')
 })
 
+// ── remote-answer-lone-multi-select ──
+
+test('one several-choice question is answered with Enter while its record is open, and refused once it holds the result', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'host-lone-')))
+  const file = path.join(root, 'conversation.jsonl')
+  const line = (type: string, content: unknown) => fs.appendFileSync(file, `${JSON.stringify({ type, message: { content: [content] } })}\n`)
+  line('assistant', { type: 'tool_use', id: 't1', name: 'AskUserQuestion', input: {} })
+  const promptRecord = new PromptRecord({ requests: openRequestsOf, lastDecisiveAt, fileOf: () => file, changed: pokeWait })
+  const questions = [{ question: 'A?', header: 'A', multiSelect: true, options: [{ label: 'x', description: '' }, { label: 'y', description: '' }] }]
+  const open = () => {
+    const request = { id: 'r1', toolUseId: 't1', agentId: null, tool: 'AskUserQuestion', arg: null, questions, plan: null, at: 1000, answeredAt: null, stirred: false }
+    foldDrain('a', { held: { ...heldWait('busy'), requests: [request] }, transcriptPath: null, count: 0, turnEnded: false, sessionStarted: false, choicesRaised: [], finished: [] } as never)
+    forgetInput('a')
+  }
+  const { host: h, writes } = host({ promptRecord, delay: async () => undefined } as never)
+  try {
+    open()
+    assert.equal(await h.answer('a', 'a', 'r1', 'answer', [[1]], false), 'partial', 'nothing ends the question here')
+    assert.deepEqual(writes, ['\x1b[D', '\t', '\x1b[A', '\x1b[A', '2', '\t', '\r'])
+    line('user', { type: 'tool_result', tool_use_id: 't1', is_error: true, content: 'x' })
+    open()
+    writes.length = 0
+    await assert.rejects(h.answer('a', 'a', 'r1', 'answer', [[1]], false), { code: 'PROMPT_GONE' })
+    assert.deepEqual(writes, [])
+  } finally {
+    clearWait('a')
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 // ── remote-answer-after-stray-key ──
 
 test('a digit typed into an open question blocks a device until the record shows the question survived it', async () => {

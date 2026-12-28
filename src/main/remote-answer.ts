@@ -9,7 +9,7 @@ import { RemoteError } from './remote-frames'
  * ## An answer is the keys a user would press, never text
  *
  * Text and Enter typed into an open prompt approve it (`companion-test-fixes`). So an answer is a short plan of
- * keys, **never including Enter**, written one at a time. The plans rest on measurements of the real agent
+ * keys, written one at a time, **never including Enter but in one plan** (below). The plans rest on measurements of the real agent
  * (CLI 2.1.300, `docs/lessons/transcript.md`; re-measure after a CLI upgrade):
  *
  * - a permission prompt of `Bash`, `Edit`, `Write`, `Read`, `WebFetch`, `WebSearch`, `EnterWorktree` or an MCP tool
@@ -18,7 +18,10 @@ import { RemoteError } from './remote-frames'
  * - Esc dismisses any prompt: the agent's own turn ends, and the agent stays in plan mode on a plan approval;
  * - a question's option digits pick a single-choice option and move on, or toggle a several-choice option.
  *   Tab leaves a several-choice question. With more than one question, or a several-choice one, a review
- *   follows, and `1` submits it. **Enter toggles the option under the cursor**, one more reason it is never sent;
+ *   follows, and `1` submits it. **Enter toggles the option under the cursor**, one more reason it is not sent;
+ * - **a prompt of exactly one several-choice question is submitted only by Enter on its Submit row** (CLI 2.1.358,
+ *   `remote-answer-lone-multi-select`). Its plan first puts the cursor on an option, always: a mouse click moves the
+ *   cursor too, and is no keystroke, and from a Submit row reached through the text row the digits tick nothing;
  * - the plan approval with a plan reads `1. Yes, and use auto mode` / `2. Yes, manually approve edits`;
  *   without a plan, `1. Yes, and switch to default`;
  * - every key in one write answered wrongly; 100 ms and 250 ms gaps both answered right.
@@ -43,6 +46,12 @@ import { RemoteError } from './remote-frames'
  *
  * The agent waits for its tool-start hook before it shows a prompt, so a prompt that replaced the answered one
  * is known before the next key.
+ *
+ * ## The plan with Enter reads the agent's record before every key
+ *
+ * Once that prompt is gone, its keys recall an earlier prompt into the input box, add the digits, and Enter sends it
+ * (measured). So each key needs the record to hold the call and no result at that moment (`prompt-record.ts`); the six
+ * checks run again after the read, with nothing awaited before the write.
  *
  * ## A denial is checked against the agent's record
  *
@@ -69,6 +78,7 @@ const TAB = '\t'
 const UP = '\x1b[A'
 const LEFT = '\x1b[D'
 const END = '\x1b[F'
+const ENTER = '\r'
 
 /** How often a denial looks for its result in the agent's record, for `CONFIRM_MS` at most. */
 export const DENIAL_POLL_MS = 100
@@ -195,6 +205,9 @@ function selectionsFor(questions: Question[], raw: unknown): number[][] {
   })
 }
 
+/** A prompt of exactly one several-choice question: it has a Submit row of its own, and no review after Tab. */
+const loneSeveral = (questions: Question[]): boolean => questions.length === 1 && questions[0].multiSelect
+
 /** The keys for a decision on a request, or a refusal. Pure. */
 export function planKeys(request: OpenRequest, decision: AnswerDecision, selections?: unknown): KeyPlan {
   const kind = kindOf(request)
@@ -216,15 +229,18 @@ export function planKeys(request: OpenRequest, decision: AnswerDecision, selecti
   const questions = request.questions
   if (!questionsAnswerable(questions)) throw notAnswerable('this question cannot be answered from a device')
   const chosen = selectionsFor(questions, selections)
-  const keys: string[] = []
+  // Back from the review, to the Submit row, over the text row, onto the last option.
+  const keys: string[] = loneSeveral(questions) ? [LEFT, TAB, UP, UP] : []
   const answers: Record<string, string> = {}
   questions.forEach((question, index) => {
     for (const option of chosen[index]) keys.push(String(option + 1))
     if (question.multiSelect) keys.push(TAB)
     answers[question.question] = chosen[index].map((option) => question.options[option].label).join(', ')
   })
-  // One single-choice question submits on its digit; anything else ends on the review.
-  if (!(questions.length === 1 && !questions[0].multiSelect)) keys.push('1')
+  // One single-choice question submits on its digit, one several-choice question on its Submit row; anything else ends
+  // on the review.
+  if (loneSeveral(questions)) keys.push(ENTER)
+  else if (questions.length > 1) keys.push('1')
   return { keys, expect: { answers } }
 }
 
@@ -235,7 +251,7 @@ export function planKeys(request: OpenRequest, decision: AnswerDecision, selecti
  * End goes to the text row from any option and stays there; Up from it is the last option. Up alone wraps from the first
  * option onto the text row, and Left does nothing on a text row, hence End, Up before each Left. N Lefts, because the
  * review is one past the last question. In a several-choice question End does nothing and Up could reach its text row,
- * so a prompt with one only gets the Lefts.
+ * so a prompt with one only gets the Lefts; a prompt of just that question has its own in its plan.
  */
 export function homingKeys(request: OpenRequest): string[] {
   const kind = kindOf(request)
@@ -329,23 +345,40 @@ export async function writeAnswer(
     plan.keys.unshift(...homingKeys(request))
   }
 
-  for (let index = 0; index < plan.keys.length; index += 1) {
-    const requests = index === 0 ? first : deps.refresh(sessionId)
+  // Only this plan can send what an input box holds, so only it needs the record's word for every key.
+  const submits = plan.keys.at(-1) === ENTER
+  const clear = (requests: OpenRequest[], index: number): boolean => {
     const current = requests[0]
-    const ours = index > 0 && current?.id === promptId
     const typed =
       typedThrough === undefined
         ? after(deps.lastKeystrokeAt(sessionId), current?.at ?? Infinity)
         : deps.keystrokeSeq(sessionId) !== typedThrough
-    const ok =
+    return (
       current?.id === promptId &&
       requests.length === 1 &&
       !current.stirred &&
       !decided(deps.lastDecisiveAt(sessionId), current.at, deps.clearedThrough(sessionId)) &&
       !typed &&
-      (current.answeredAt === null || ours)
+      (current.answeredAt === null || index > 0)
+    )
+  }
+  const gone = (requests: OpenRequest[]): RemoteError =>
+    new RemoteError('PROMPT_GONE', 'that prompt cannot be answered from a device now', { open: requests.length })
+
+  for (let index = 0; index < plan.keys.length; index += 1) {
+    let requests = index === 0 ? first : deps.refresh(sessionId)
+    let ok = clear(requests, index)
+    if (ok && submits) {
+      // A subagent's record is another file; without a call id there is nothing to look for.
+      const readable = request.agentId === null && request.toolUseId !== null
+      const state = readable ? await deps.recordState(sessionId, request.toolUseId as string) : 'unknown'
+      if (index === 0 && state === 'unknown') throw notAnswerable('the agent\'s record does not show this question open')
+      // The read took time: what was checked before it may no longer hold.
+      requests = deps.refresh(sessionId)
+      ok = state === 'open' && clear(requests, index)
+    }
     if (!ok) {
-      if (index === 0) throw new RemoteError('PROMPT_GONE', 'that prompt cannot be answered from a device now', { open: requests.length })
+      if (index === 0) throw gone(requests)
       return 'partial'
     }
     if (index === 0) deps.markAnswered(sessionId, promptId, deps.now())
@@ -359,6 +392,11 @@ export async function writeAnswer(
   if (decision === 'deny') return settleDenial(deps, sessionId, request, deps.keystrokeSeq(sessionId))
   if (!plan.expect || request.toolUseId === null) return 'sent'
   const finished = await deps.awaitFinished(sessionId, request.toolUseId, CONFIRM_MS)
-  if (!finished) return 'sent'
+  if (!finished) {
+    // Every key written and the prompt still there: a view swallowed them, or they unticked the only choice. The
+    // answered mark stays: a second answer would invert what is ticked now.
+    if (submits && (await deps.recordState(sessionId, request.toolUseId)) === 'open') return 'partial'
+    return 'sent'
+  }
   return matches(plan.expect, finished) ? 'confirmed' : 'mismatch'
 }

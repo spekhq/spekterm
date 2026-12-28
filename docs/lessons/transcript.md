@@ -645,8 +645,17 @@ Measured in tmux with a real `claude`, each row once or twice, times after the k
 - **Changed since 2.1.325**: a letter on an option row jumps to the text row and becomes text; Space toggles a
   several-choice option; text left in a question's text row is sent as a note with the option chosen (a plan's feedback
   text as a message after the approval).
-- **A prompt with one several-choice question cannot be answered from a device**: Tab stops on a Submit row that only
-  Enter presses, and the last `1` toggles the first option. Not fixed here (it needs Enter in an answer).
+- **A prompt of exactly one several-choice question has a Submit row that only Enter presses**
+  (`remote-answer-lone-multi-select`, 2026-12-29): Tab goes there, not to a review, and a `1` there toggles option 1. Its
+  plan is Left, Tab, Up, Up, the digits, Tab, Enter; right from an option, the Submit row, the empty review, and the text
+  row, visited by key or by click. Three traps:
+  - **a Submit row reached through the text row looks the same, but digits tick nothing from it**: Enter then submitted
+    nothing, or only the text. Hence the two Ups;
+  - **the same keys written after the prompt was dismissed sent an earlier prompt with the digits** (`say alpha13`): Up
+    recalls history. With no history, `13` was sent. Hence the record is read before every key;
+  - options ticked on the desktop stay ticked and a digit unticks them; text in the text row counts as one more choice. A
+    mouse click ticks too, and is not a keystroke, so nothing warns of it. Unticking the only choice opens a review "Not
+    answered".
 - Not measured: how late a result line is on a loaded machine, a subagent's questions, mouse clicks, the external editor.
 
 ### Attachments

@@ -74,6 +74,11 @@ export class CallRecord {
     )
   }
 
+  /** Bytes read, for tests: a later read must cover only what was appended. */
+  get bytesScanned(): number {
+    return this.#index.bytesScanned
+  }
+
   state(file: string): Promise<RecordState> {
     const next = this.#last.then(async (): Promise<RecordState> => {
       try {
@@ -141,7 +146,12 @@ export class PromptRecord {
     const due = this.#due(sessionId)
     const check = this.#checks.get(sessionId)
     if (!due) {
-      if (check || this.#records.has(sessionId)) this.forget(sessionId)
+      if (check) this.#clearTimer(check.timer)
+      this.#checks.delete(sessionId)
+      // The record's place is kept while its prompt is open: an answer reads it before every key, and a scan from the
+      // start (0.2 s for 187 MB) misses what is written meanwhile.
+      const held = this.#records.get(sessionId)
+      if (held && !this.#deps.requests(sessionId).some((request) => request.toolUseId === held.toolUseId)) this.#records.delete(sessionId)
       return
     }
     if (check && check.requestId === due.requestId && check.key === due.key) return
@@ -170,7 +180,12 @@ export class PromptRecord {
     return held.record.state(file)
   }
 
-  /** The prompt is gone, or the session's process ended. */
+  /** For tests: bytes read from the record held for a session, `null` when none is held. */
+  bytesScanned(sessionId: string): number | null {
+    return this.#records.get(sessionId)?.record.bytesScanned ?? null
+  }
+
+  /** The session's process ended. */
   forget(sessionId: string): void {
     const check = this.#checks.get(sessionId)
     if (check) this.#clearTimer(check.timer)

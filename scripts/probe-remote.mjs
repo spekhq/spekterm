@@ -1992,11 +1992,11 @@ async function runAnswerRecord(_mode, _config, context) {
   const questions = ['Fruit?', 'Color?'].map((question) => ({
     question, header: question, multiSelect: false, options: [{ label: 'One', description: '' }, { label: 'Two', description: '' }],
   }))
-  const ask = async (id) => {
+  const ask = async (id, asked = questions) => {
     const from = client.events.length
     record.call(id, 'AskUserQuestion')
-    fireEvent(profile, sessionId, { hook_event_name: 'PreToolUse', tool_name: 'AskUserQuestion', tool_use_id: id, tool_input: { questions } })
-    fireEvent(profile, sessionId, { hook_event_name: 'PermissionRequest', tool_name: 'AskUserQuestion', tool_input: { questions } })
+    fireEvent(profile, sessionId, { hook_event_name: 'PreToolUse', tool_name: 'AskUserQuestion', tool_use_id: id, tool_input: { questions: asked } })
+    fireEvent(profile, sessionId, { hook_event_name: 'PermissionRequest', tool_name: 'AskUserQuestion', tool_input: { questions: asked } })
     return client.waitEvent('conversation.wait', { from, match: (d) => d.prompt?.kind === 'question' && d.prompt.answerable, timeoutMs: 10_000, label: `the question ${id}` })
   }
   const reason = (from, value) =>
@@ -2069,6 +2069,41 @@ async function runAnswerRecord(_mode, _config, context) {
     'a denial that left the question open is partial, refuses a reply, and can be sent again',
     denied.r?.outcome === 'partial' && Boolean(again) && Boolean(reply.e) && deniedAgain.r?.outcome === 'sent' && Boolean(ready) && escapes === '\x1b\x1b',
     JSON.stringify({ denied: denied.r ?? denied.e, again: Boolean(again), reply: reply.r ?? reply.e, deniedAgain: deniedAgain.r ?? deniedAgain.e, ready: Boolean(ready), escapes }),
+  )
+
+  // One several-choice question (remote-answer-lone-multi-select): the one answer that ends with Enter.
+  const lone = [{ question: 'Toppings?', header: 'Toppings', multiSelect: true, options: ['Salt', 'Sugar', 'Honey'].map((label) => ({ label, description: '' })) }]
+  const loneAnswer = (prompt) => call(client, 'conversation.answer', { sessionId, promptId: prompt?.d.prompt.id, decision: 'answer', selections: [[0, 2]] })
+  const ended = await ask('lq1', lone)
+  record.dismissed('lq1')
+  const endedBefore = (await settledReceived(stub, conv)).length
+  const refused = await loneAnswer(ended)
+  const endedKeys = (await settledReceived(stub, conv)).slice(endedBefore)
+  check(
+    results,
+    'one several-choice question that ended is refused as gone, with no key written',
+    refused.e?.code === 'PROMPT_GONE' && endedKeys === '',
+    JSON.stringify({ e: refused.e ?? refused.r, endedKeys }),
+  )
+  fireEvent(profile, sessionId, { hook_event_name: 'Stop' })
+
+  const several = await ask('lq2', lone)
+  const loneBefore = (await settledReceived(stub, conv)).length
+  const loneBlocks = stub.sessionBlocks(conv).length
+  const submitting = loneAnswer(several)
+  // The stub's tty turns the CR into LF.
+  const loneKeys = '\x1b[D\t\x1b[A\x1b[A13\t\n'
+  await pollFor({ read: () => received(stub, conv).length - loneBefore, settled: (n) => n >= loneKeys.length, timeoutMs: 10_000, label: 'the submitted answer written' })
+  fireEvent(profile, sessionId, {
+    hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', tool_use_id: 'lq2', tool_input: { questions: lone, answers: { 'Toppings?': 'Salt, Honey' } },
+  })
+  const submitted = await submitting
+  const wrote = (await settledReceived(stub, conv)).slice(loneBefore)
+  check(
+    results,
+    'one several-choice question is submitted: onto an option, the digits, Tab and Enter, one write each, and is confirmed',
+    wrote === loneKeys && stub.sessionBlocks(conv).length - loneBlocks === 8 && submitted.r?.outcome === 'confirmed',
+    JSON.stringify({ wrote, blocks: stub.sessionBlocks(conv).length - loneBlocks, answer: submitted.r ?? submitted.e }),
   )
   await app.close()
 }

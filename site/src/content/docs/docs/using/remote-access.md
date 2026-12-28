@@ -77,9 +77,9 @@ When an agent asks permission or asks you a question, the phone shows it and can
 - **A plan** the agent wants to carry out: read it, then approve it (asking before each edit, or in auto
   mode), or deny it so the agent keeps planning.
 
-spekterm presses the keys you would press, one at a time, and never sends text or Enter into a prompt.
-Before each key, it checks that the same prompt is still open. The phone cannot answer when more than one
-prompt is waiting. Answer those on the computer.
+spekterm presses the keys you would press, one at a time, and never sends text into a prompt. It presses Enter in
+one case only: to submit a single question that allows several choices. Before each key, it checks that the same
+prompt is still open. The phone cannot answer when more than one prompt is waiting. Answer those on the computer.
 
 If you typed into that session on your computer since the prompt appeared, the phone says so:
 
@@ -91,6 +91,9 @@ If you typed into that session on your computer since the prompt appeared, the p
 - **You pressed anything else** (a number, Enter, Esc, a paste…): the prompt may already be answered or
   dismissed on the computer. For a question or a plan, spekterm checks that after a second; if it is still open, you
   can answer as above. A permission prompt stays blocked on the phone. Check the computer.
+
+If you ticked options with the mouse on the computer, the phone does not warn you first; it tells you afterwards when the
+recorded answer differs from yours.
 
 If a denial from the phone did not close the prompt (for example, because the full transcript was open on the computer),
 the phone says so and you can try again.
