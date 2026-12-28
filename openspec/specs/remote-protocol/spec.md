@@ -795,7 +795,22 @@ Then:
   When a keystroke was written to the session after the denial's key, a result SHALL NOT be taken as the denial's:
   the desktop SHALL leave the request to the agent's events and report the denial as partial.
 
-No answer SHALL include the submit key. Answers and replies to one session SHALL be written one at a time.
+No answer SHALL include the submit key, with one exception: the choices for a prompt of exactly one several-choice
+question SHALL end with it, as their last key, because the agent submits that prompt with nothing else. For that answer:
+
+- its keys SHALL begin with keys that move the cursor onto a listed option, whether or not a keystroke was written since
+  the request's tool call started;
+- immediately before each of its keys, the desktop SHALL read the agent's record, and then read the agent's events and
+  check the conditions above again;
+- before its first key, a result for the request's
+  tool call in the record SHALL refuse the answer as gone. A record that does not hold the call, or cannot be read, SHALL refuse it as
+  not answerable from a device. Either way nothing SHALL be written, and the request SHALL NOT count as answered;
+- a later key, the submit key included, SHALL be written only when the record holds the call and no result. Otherwise
+  the remaining keys SHALL NOT be written, and the answer SHALL be reported as partial;
+- when every key was written, no answer was recorded within three seconds, and the record still holds the call and no
+  result, the answer SHALL be reported as partial.
+
+Answers and replies to one session SHALL be written one at a time.
 
 **Reason**: text and the submit key typed into an open prompt approve it (`companion-test-fixes`), so an
 answer must not be text.
@@ -818,7 +833,11 @@ Measured (CLI 2.1.358):
   The record then differs from the choice, which the comparison above reports;
 - after a stray digit moved a plan approval's cursor to its feedback row, the approving key became text there;
 - the dismiss key closed a transcript view, opened over the prompt or before it appeared, and left the prompt open. A
-  reply's text and submit key then answered it.
+  reply's text and submit key then answered it;
+- a prompt of one several-choice question has a row that only the submit key presses. Once its text row was visited, by
+  key or by click, the option digits ticked nothing from that row, so the cursor is first moved onto an option. Written
+  after the prompt was dismissed, the same keys recalled an earlier prompt and submitted it with the digits, so each key
+  needs the record's word.
 
 The protocol document SHALL state these outcomes, and that the reason and the answer despite earlier typing are
 offered together.
@@ -830,7 +849,8 @@ offered together.
 - A prompt answered or dismissed on the desktop reports no event until its tool ends, or none at all. For a permission
   prompt, the key the user pressed is what tells it; for a question or a plan approval, the agent's record does.
 - A request dismissed in some other way can still be answered. The keys then reach the agent's input box,
-  where none of them submits anything, or interrupt a working agent (Esc). The protocol document SHALL state
+  where none of them submits anything, or interrupt a working agent (Esc). The one answer with a submit key is withheld
+  by the record, except when the prompt ended in the moment before a key was written. The protocol document SHALL state
   this.
 
 #### Scenario: Allowing a command from a device
@@ -917,6 +937,31 @@ offered together.
 
 - **WHEN** a client answers a two-question prompt, choosing the second option of a single-choice question and the first and third of a several-choice question
 - **THEN** the session receives, one key at a time, the second option's key, the first and third options' keys, the key that moves past the question, and the confirmation key, and no submit key
+
+#### Scenario: A prompt of one several-choice question is submitted
+
+- **WHEN** a client answers a prompt of one several-choice question with its first and third options, and the agent's record holds the question's call and no result
+- **THEN** the session receives, one key at a time, the keys that move the cursor onto an option, the first and third options' keys, the key that moves past the question, and the submit key
+
+#### Scenario: The rest of an answer is withheld when the prompt ended meanwhile
+
+- **WHEN** a client's answer to a prompt of one several-choice question is being written and, before one of its keys, the agent's record holds the question's result
+- **THEN** neither that key nor any after it is written, the submit key included, and the answer is reported as partial
+
+#### Scenario: One several-choice question that already ended is refused as gone
+
+- **WHEN** a client answers a prompt of one several-choice question and the agent's record already holds its result
+- **THEN** the answer is refused as gone, and nothing is written
+
+#### Scenario: A submit key that did not submit is reported
+
+- **WHEN** every key of a client's answer to a prompt of one several-choice question was written, and three seconds later the agent's record holds the question's call and no result
+- **THEN** the answer is reported as partial
+
+#### Scenario: One several-choice question without a record to read is refused
+
+- **WHEN** a client answers a prompt of one several-choice question and the agent's record does not hold the question's call
+- **THEN** the answer is refused as not answerable from a device, nothing is written, and the prompt can still be answered
 
 #### Scenario: A question's answer is confirmed against the agent's record
 
