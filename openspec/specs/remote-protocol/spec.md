@@ -641,9 +641,9 @@ The update SHALL also say whether a device may answer. It may only when:
 
 When a device may not answer, the update SHALL also state why: the first of these that holds, in this order —
 more than one request is open; the question is outside the size above; a device answer was written to it; its
-agent reported other tool activity; a deciding keystroke was written since the request's tool call started; a
-keystroke was written since then. When the reason is the last one, it is therefore the only one, and every
-keystroke since the request's tool call started was a moving one. When a device may answer, the update SHALL state no reason.
+agent reported other tool activity; a deciding keystroke that is not cleared was written since the request's tool call
+started; a keystroke was written since then. When the reason is the last one, it is therefore the only one, and every
+keystroke since the request's tool call started was a moving or a cleared one. When a device may answer, the update SHALL state no reason.
 
 A keystroke is any write to the session except a device answer's own keys and the terminal's focus and mouse
 reports: the keyboard, a client's terminal input, a reply, and the desktop's own prefills. A keystroke is
@@ -651,6 +651,16 @@ reports: the keyboard, a client's terminal input, a reply, and the desktop's own
 `A`–`Z`, and Space. Every other keystroke is **deciding**, among them: an ASCII digit `0`–`9`, Enter, Esc, Shift+Tab,
 any other control character, an arrow with a modifier, any other escape sequence, punctuation, any non-ASCII
 character, and any paste (a paste is bracketed by escape sequences).
+
+A deciding keystroke is **cleared** when the agent's conversation record shows that the prompt survived it. That
+SHALL hold only when the request is a question or a plan approval of the agent itself, and a read of the record begun
+at least one second after the keystroke finds the request's tool call and no result for it. A record that cannot be
+read, or that does not hold the tool call, SHALL clear nothing. A keystroke SHALL NOT be cleared for a permission
+prompt of any other tool, nor for a subagent's request.
+
+**Reason**: a question's or a plan approval's call ends when its prompt is answered or dismissed, and the agent then
+records its result within 0.1 seconds, also for a dismissal that reports no event (measured, CLI 2.1.358). A permitted
+tool has no result until it ends, so for it a missing result does not mean the prompt is open.
 
 The update SHALL be sent whenever the prompt, the number of open requests, whether a device may answer or the
 reason it may not changes, also when no agent event caused the change.
@@ -711,6 +721,26 @@ The answer is also checked against the agent's record where one exists.
 - **WHEN** a client watches an agent that asks permission to run a command, and nothing is typed
 - **THEN** the prompt the client receives is answerable and states no reason
 
+#### Scenario: A deciding key that left a question open is stated as typing
+
+- **WHEN** a question of the agent is open, an option's digit is typed into the session on the desktop, and a second later the agent's record holds the question's call and no result
+- **THEN** the client first receives an update whose reason is a deciding keystroke, and then, with no agent event, one whose reason is a keystroke
+
+#### Scenario: A question dismissed on the desktop stays blocked
+
+- **WHEN** a question of the agent is open, the dismiss key is typed into the session on the desktop, and the agent's record holds the question's call and its result
+- **THEN** the prompt the client receives is not answerable because of a deciding keystroke
+
+#### Scenario: A deciding key on a command prompt is never cleared
+
+- **WHEN** a command's permission request is open, a digit is typed into the session on the desktop, and the agent's record holds the command's call and no result
+- **THEN** the prompt stays not answerable because of a deciding keystroke
+
+#### Scenario: A record without the call clears nothing
+
+- **WHEN** a question of the agent is open, a digit is typed into the session on the desktop, and the agent's record does not hold the question's call
+- **THEN** the prompt stays not answerable because of a deciding keystroke
+
 ### Requirement: A device's answer reaches only the prompt it was given and never submits text
 
 Answering SHALL be accepted only for the conversation the connection watches, and only with the identity of
@@ -735,13 +765,20 @@ key only while:
 - no other answer was written to it.
 
 A client MAY send an answer **despite earlier typing**, for any decision. For that answer, the keystroke
-condition SHALL instead be: no deciding keystroke was written to the session since that request's tool call
-started, and no keystroke of any kind since the desktop received the answer. Moving keystrokes written before it
-SHALL NOT withhold any of its keys; keystrokes written after it, including while
+condition SHALL instead be: no deciding keystroke that is not cleared was written to the session since that request's
+tool call started, and no keystroke of any kind since the desktop received the answer. Moving and cleared keystrokes
+written before it SHALL NOT withhold any of its keys; keystrokes written after it, including while
 it waits behind another write to the same session, SHALL. Every other condition SHALL apply unchanged, so an
 answer withheld for any other reason SHALL be refused or reported partial exactly as without it. An answer
 despite earlier typing SHALL be confirmed or reported as differing exactly as any other. A value other than yes
 or no for it SHALL be refused as a bad parameter, and nothing SHALL be written.
+
+When such an answer is a question's choices and a keystroke was written since the request's tool call started, its
+keys SHALL begin with keys that return the prompt to its first question. When every question takes one choice, they
+SHALL also move the cursor off a text row onto a listed option. These keys are the answer's own: the conditions above
+SHALL be checked before each of them, and none SHALL be the submit key. When such an answer approves a plan that has
+text, its keys SHALL likewise begin with keys that move the cursor off the feedback row. Any other answer's keys SHALL be
+unchanged.
 
 Then:
 
@@ -751,7 +788,12 @@ Then:
 - For a question, the desktop SHALL compare the answers the agent records with the choices sent. For a plan
   approval, it SHALL compare the permission mode the agent reports next with the one chosen. It SHALL report
   either as confirmed or as differing. With no record within three seconds, it SHALL report the keys as sent.
-- After a denial the desktop writes, the request SHALL no longer be open (`agent-event-bridge`).
+- After a denial the desktop writes, the request SHALL no longer be open (`agent-event-bridge`), unless it is the
+  agent's own and the agent's record holds its tool call and, for three seconds, no result for it. The request SHALL
+  then stay open, and the denial SHALL be reported as partial. A denial so reported SHALL NOT count as an answer
+  written to the request in any condition of this specification, and the client SHALL be sent the changed prompt.
+  When a keystroke was written to the session after the denial's key, a result SHALL NOT be taken as the denial's:
+  the desktop SHALL leave the request to the agent's events and report the denial as partial.
 
 No answer SHALL include the submit key. Answers and replies to one session SHALL be written one at a time.
 
@@ -762,11 +804,21 @@ The desktop cannot see what a keystroke did to a prompt, because that is only on
 2.1.325):
 
 - after a deciding key answered the prompt on the desktop, a device's dismiss key interrupted the tool the desktop
-  had allowed, and its option key stayed in the agent's input box for the next reply. So a deciding key stays a
-  block that no client can lift;
+  had allowed, and its option key stayed in the agent's input box for the next reply. So a deciding key that is not
+  cleared stays a block that no client can lift;
 - after moving keys, a device's keys landed right, were typed as text into a field and submitted nothing, or
   submitted choices the user did not make. So the desktop does not decide that moving keys were harmless, and the
   user, warned by the client, does.
+
+Measured (CLI 2.1.358):
+
+- after a digit answered the first of two questions on the desktop, a device's keys would answer the second. The
+  returning keys made them land right from every position measured in prompts of single-choice questions;
+- an option of a several-choice question toggled on the desktop stays toggled, and a device's key for it untoggles it.
+  The record then differs from the choice, which the comparison above reports;
+- after a stray digit moved a plan approval's cursor to its feedback row, the approving key became text there;
+- the dismiss key closed a transcript view, opened over the prompt or before it appeared, and left the prompt open. A
+  reply's text and submit key then answered it.
 
 The protocol document SHALL state these outcomes, and that the reason and the answer despite earlier typing are
 offered together.
@@ -775,8 +827,8 @@ offered together.
   that request's own prompt is shown, and shows queued prompts in the order reported (measured, CLI 2.1.300).
   A prompt that replaced the one being answered, or one queued behind it, is therefore known before the next
   key.
-- A prompt answered or dismissed on the desktop reports nothing until its tool ends, or nothing at all. The
-  key the user pressed is what tells it.
+- A prompt answered or dismissed on the desktop reports no event until its tool ends, or none at all. For a permission
+  prompt, the key the user pressed is what tells it; for a question or a plan approval, the agent's record does.
 - A request dismissed in some other way can still be answered. The keys then reach the agent's input box,
   where none of them submits anything, or interrupt a working agent (Esc). The protocol document SHALL state
   this.
@@ -815,6 +867,36 @@ offered together.
 
 - **WHEN** a permission request is open, the dismiss key is typed into the session on the desktop, and a client denies it despite earlier typing
 - **THEN** the answer is refused as gone, and nothing is written to the session
+
+#### Scenario: A question is answered after a stray digit on the desktop
+
+- **WHEN** a prompt of two single-choice questions is open, a digit typed into the session on the desktop was cleared, and a client answers both questions despite earlier typing
+- **THEN** the session receives, one key at a time, the keys that return to the first question, each question's option key and the confirmation key, and no submit key
+
+#### Scenario: An answer to an untouched question has no returning keys
+
+- **WHEN** a client answers a two-question prompt despite earlier typing, and nothing was typed since it was raised
+- **THEN** the session receives only the option keys and the confirmation key
+
+#### Scenario: A plan is approved after a stray digit on the desktop
+
+- **WHEN** a plan approval with text is open, a digit typed into the session on the desktop was cleared, and a client approves it despite earlier typing
+- **THEN** the session receives the keys that move off the feedback row and the approval's key, and no submit key
+
+#### Scenario: A denial that did not close the prompt leaves the request open
+
+- **WHEN** nothing was typed since a question was raised, a client denies it, and for three seconds the agent's record holds the question's call and no result
+- **THEN** the denial is reported as partial, the request is still open, a reply from the client is refused, the client receives an update that the prompt is answerable, and a second denial is written
+
+#### Scenario: A key typed after a denial is not mistaken for it
+
+- **WHEN** a client denies a plan approval, a key is then typed into the session on the desktop, and the agent's record afterwards holds the call's result
+- **THEN** the denial is reported as partial, and the desktop does not set the wait state to ready because of it
+
+#### Scenario: A denial with no record to read closes the request
+
+- **WHEN** a client denies the agent's only open prompt and the agent's record does not hold the prompt's tool call
+- **THEN** the request is no longer open at once, and the wait state is ready
 
 #### Scenario: Despite earlier typing does not lift another reason
 

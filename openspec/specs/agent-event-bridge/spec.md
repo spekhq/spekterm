@@ -310,7 +310,8 @@ Two cases are not blind:
 - a denied subagent prompt ends when the subagent reports its end (measured);
 - a denial the desktop itself writes for a paired device (`remote-protocol`) ends the request at once, and
   for the agent's own prompt sets the state to ready. Dismissing the agent's own prompt ended its turn in
-  every measured case.
+  every measured case. The request SHALL instead stay open when the agent's record shows the prompt still open
+  (`remote-protocol`), because the dismiss key may have closed something shown over it.
 
 #### Scenario: Typing after a denied prompt recovers the state
 
@@ -321,6 +322,11 @@ Two cases are not blind:
 
 - **WHEN** a paired device denies the agent's only open prompt, and the desktop writes the denial
 - **THEN** the request is no longer open and the wait state is ready
+
+#### Scenario: A denial written for a device that did not close the prompt keeps the agent waiting
+
+- **WHEN** a paired device denies the agent's only open prompt, and for three seconds the agent's record holds the prompt's tool call and no result
+- **THEN** the request is still open and the wait state is awaiting-choice
 
 ### Requirement: Every open permission request is tracked, and the agent waits on a choice while any is open
 
