@@ -22,10 +22,14 @@
 
 ## 探針的幾個環境事實
 
-- **Two probes meet the real profile's remote access** (`mobile-remote-bridge`). `probe:identity` runs on
-  the real profile on purpose, so if the maintainer turned remote access on, that probe's app listens for its
-  few seconds — by design, not a leak. `probe:core` asserts that nothing listens, so it now launches with
-  `XDG_CONFIG_HOME` at an empty directory; on the real profile it would be red for a correct app.
+- **No probe may run on the real profile, not even one that "only reads".** `probe:core` asserts that
+  nothing listens, so it launches with `XDG_CONFIG_HOME` at an empty directory; on a real profile with
+  remote access on it would be red for a correct app. `probe:identity` ran on the real profile on purpose
+  until 2026-12-30, when it disconnected the maintainer's app from the team server for a whole evening: the
+  app it starts connects as the same device, the server closes the older connection as replaced, and a
+  replaced client does not reconnect. Nothing turned red. It now launches with a temporary `HOME` and
+  `XDG_CONFIG_HOME` removed, and asserts the whole resolved path — the last segment is the same on the real
+  profile. It refuses to launch off Linux, where neither variable is what decides userData.
 - **`probe:identity` 不傳 `--user-data-dir`** —— 它要驗的正是 `app.getPath('userData')` 實際解析出來
   的路徑，那個旗標會覆寫掉待驗的對象。它啟動真正的 `electron .` 再從**子行程的 argv** 讀（寫成
   Electron 主行程腳本的話，`electron <script>` 不讀 repo 的 `package.json`，只會量到預設值 `Electron`）。

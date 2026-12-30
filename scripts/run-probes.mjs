@@ -32,10 +32,8 @@ const ALL_PROBES = ['native', 'core', 'identity', 'shell', 'workspace', 'files',
 /**
  * `PROBE_LIST=a,b,c` 縮減本輪要跑的探針。
  *
- * **存在的理由是一個具體的衝突，不是一般性的方便**：`probe:identity` 刻意不傳 `--user-data-dir`
- * （它要驗的正是 `app.getPath('userData')` 實際解析出來的路徑），因此它啟動的 app 與**使用者
- * 正在用的 spekterm 共用同一個 userData** —— 兩邊各自落盤 session 清單、後寫的贏。dogfood 期間
- * 跑完整驗收會弄壞使用者手上那一份。
+ * For running part of the list without editing it. (It was added because `probe:identity` ran on the
+ * user's real userData; it no longer does.)
  *
  * 它縮減的是覆蓋範圍，所以**總結必須把這件事講出來**（見下方「本輪只跑了 N/M 支」）——
  * 一個縮減過的輪次與完整輪次長得一樣，就是下一次錯誤推算的來源。

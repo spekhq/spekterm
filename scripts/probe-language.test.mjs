@@ -43,11 +43,13 @@ const SEED_CALL = /\bseedLanguage\(/
 const PASSES_PROFILE = /`--user-data-dir=\$\{/
 
 /**
- * 不傳 `--user-data-dir` 的探針 —— 它們用真實的 userData，而**它們的斷言都不經字典**。
+ * 不傳 `--user-data-dir` 的探針 —— **它們的斷言都不經字典**。
+ * (Not passing the flag is not running on the real profile: `probe-identity` and `probe-core` isolate
+ * themselves through the environment.)
  */
 const NO_PROFILE = {
   'probe-identity.mjs':
-    '刻意不傳 --user-data-dir（它驗的正是 app.getPath("userData") 實際解析出來的路徑）。' +
+    '刻意不傳 --user-data-dir（它驗的正是 app.getPath("userData") 實際解析出來的路徑），改以暫時的 HOME 隔離。' +
     '斷言為 productName／appId／路徑／視窗標題，都不經字典。',
   'probe-core.mjs': '主行程掃描 OpenSpec 且不開 TCP 埠 —— 不載入 renderer，不使用 copy.mjs。',
   'probe-native.mjs': '它自己就是 Electron 主行程，驗的是 node-pty 載入與 spawn —— 沒有介面。',

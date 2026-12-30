@@ -19,8 +19,16 @@
  * 不適用（沒有那個識別字）。改以 `detached: true` spawn 成 process group leader，再 `kill(-pid)`
  * 殺整組 —— 否則 electron wrapper 底下的真行程會變孤兒，佔著 debugging port。
  *
- * 注意：本 probe 使用**真實的** userData 目錄（`~/.config/Spekterm`）。它只讀不寫，但若你的 app
- * 正開著同一個目錄，Chromium 的 singleton lock 可能造成干擾 —— 跑之前先關掉 app。
+ * **It never runs on the user's real profile.** Without `--user-data-dir`, what decides userData is the
+ * environment, so both launches replace it: the first gets a temporary `HOME` and no `XDG_CONFIG_HOME`
+ * (the default resolution, under a home of its own), the second a temporary `XDG_CONFIG_HOME`. It used
+ * to run on the real one as "read only", which it was not: the app it starts connects to the team
+ * server as the user's device, the server then closes the installed app's connection as replaced, and
+ * the installed app does not reconnect after that.
+ *
+ * **Linux only, and it refuses to launch elsewhere.** On macOS Chromium asks
+ * `NSSearchPathForDirectoriesInDomains`, on Windows the known-folder API; neither reads `HOME` or
+ * `XDG_CONFIG_HOME` itself, so a launch there could land on the real profile without a word.
  *
  * 用法：npm run probe:identity
  * 結束碼 0 表示全部 scenario 通過。
@@ -72,15 +80,18 @@ function readUserDataFromProcessGroup(pgid) {
  * 啟動一次真正的 `electron .`，回報它的 `document.title` 與**解析出來的** userData 路徑。
  *
  * 抽成函式是為了能啟動第二次 —— 見下方 `XDG_CONFIG_HOME` 那一段。
+ *
+ * `env` is the child's whole environment and has no default: a launch that forgets to isolate itself
+ * must not fall back to the user's.
  */
-async function launchAndObserve({ port, extraEnv = {} }) {
+async function launchAndObserve({ port, env }) {
   const electron = spawn(
     process.platform === 'win32' ? 'electron.cmd' : 'electron',
     [`--remote-debugging-port=${port}`, ...electronExtraArgs(), '.'],
     {
       cwd: repoRoot,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, ...extraEnv },
+      env,
       detached: process.platform !== 'win32',
       shell: process.platform === 'win32',
     },
@@ -134,10 +145,22 @@ check(results, 'appId 為合法的反向域名形狀（至少三段）', appIdSe
   `${appIdSegments.length} 段`)
 
 let exitCode = 1
+let home = null
 let xdgHome = null
 
 try {
-  const observed = await launchAndObserve({ port: DEFAULT_PORT })
+  if (process.platform !== 'linux') {
+    throw new Error(
+      `not launching on ${process.platform}: userData cannot be isolated through the environment there, ` +
+        "and the app would run on the user's real profile",
+    )
+  }
+
+  home = removeOnExit(mkdtempSync('/tmp/spekterm-identity-home-'))
+  // Removed, not emptied: this launch is about the default, and an inherited value would win over HOME.
+  const defaultEnv = { ...process.env, HOME: home }
+  delete defaultEnv.XDG_CONFIG_HOME
+  const observed = await launchAndObserve({ port: DEFAULT_PORT, env: defaultEnv })
 
   // 視窗標題跟隨品牌書寫（全小寫），與 productName 的 `Spekterm` 不同源 —— 兩者不需一致。
   check(results, 'renderer 的 document.title 為產品名',
@@ -149,8 +172,11 @@ try {
   } else {
     // Electron 的 app.getName() 優先讀 productName、缺才退回 name —— productName 因此不只是
     // 顯示名稱，它同時決定使用者設定的落點。
-    check(results, 'userData 落在產品名的目錄下',
-      basename(observed.userData) === EXPECTED_PRODUCT_NAME, observed.userData)
+    // The whole path, not only its last segment: the real profile ends in the same name, so a lost
+    // isolation would pass a basename check.
+    const expected = join(home, '.config', EXPECTED_PRODUCT_NAME)
+    check(results, 'userData 落在產品名的目錄下', observed.userData === expected,
+      `${observed.userData}（預期 ${expected}）`)
     check(results, 'userData 路徑不含舊名（@spek / workspace）',
       !observed.userData.includes('@spek') && !observed.userData.includes('workspace'),
       observed.userData)
@@ -172,7 +198,8 @@ try {
   xdgHome = removeOnExit(mkdtempSync('/tmp/spekterm-identity-xdg-'))
   const moved = await launchAndObserve({
     port: XDG_HOME_PORT,
-    extraEnv: { XDG_CONFIG_HOME: xdgHome },
+    // HOME too: if Electron stops honoring XDG_CONFIG_HOME, the fallback must not be the real profile.
+    env: { ...process.env, HOME: home, XDG_CONFIG_HOME: xdgHome },
   })
 
   if (!moved.userData) {
@@ -191,9 +218,10 @@ try {
 } catch (error) {
   console.error(`probe 失敗：${error.message}`)
 } finally {
-  if (xdgHome) {
+  for (const dir of [home, xdgHome]) {
+    if (!dir) continue
     try {
-      rmSync(xdgHome, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true })
     } catch {
       // 暫存目錄留著也無妨
     }
