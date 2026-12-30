@@ -1,3 +1,4 @@
+import '../../scripts/lib/test-tmp.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'

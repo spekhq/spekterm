@@ -41,6 +41,7 @@ import { runSections } from './lib/sections.mjs'
 import { PROBE_PORTS } from './lib/ports.mjs'
 import { seedLanguage } from './lib/probe-language.mjs'
 import { startRendererDevServer } from './lib/renderer-dev-server.mjs'
+import { removeOnExit } from './lib/temp-cleanup.mjs'
 
 const BUILD_PORT = PROBE_PORTS.openspec.build
 const DEV_PORT = PROBE_PORTS.openspec.dev
@@ -49,7 +50,7 @@ const results = []
 const temps = []
 
 function mkTemp(prefix) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  const dir = removeOnExit(realpathSync(mkdtempSync(join(tmpdir(), prefix))))
   temps.push(dir)
   return dir
 }

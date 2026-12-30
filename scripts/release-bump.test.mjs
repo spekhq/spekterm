@@ -16,6 +16,7 @@
  * `git commit` 會 exit 0**（實測），commit 落在一個 checkout 之後就消失的位置上 —— 只看結束碼
  * 的實作在那裡會**靜默通過**，而那正是本要求的理由所描述的情況。
  */
+import './lib/test-tmp.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'

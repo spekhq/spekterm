@@ -34,6 +34,7 @@ import { check, connectToApp, pollUntil } from './lib/cdp.mjs'
 import { electronExtraArgs } from './lib/display.mjs'
 import { quitAndWait } from './lib/quit.mjs'
 import { PROBE_PORTS } from './lib/ports.mjs'
+import { removeOnExit } from './lib/temp-cleanup.mjs'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -168,7 +169,7 @@ try {
    * 又寫回 `~/.config/Spekterm`，開始與使用者正在用的那份互相覆蓋。沒有任何東西會紅 ——
    * 除了這一條。
    */
-  xdgHome = mkdtempSync('/tmp/spekterm-identity-xdg-')
+  xdgHome = removeOnExit(mkdtempSync('/tmp/spekterm-identity-xdg-'))
   const moved = await launchAndObserve({
     port: XDG_HOME_PORT,
     extraEnv: { XDG_CONFIG_HOME: xdgHome },

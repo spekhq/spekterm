@@ -7,6 +7,7 @@
  * 兩個注入接縫（`backoffMs`／`holderOf`）是這些測試跑得起來的前提：預設退避是數秒，而 `npm test`
  * 全部只要十幾秒。
  */
+import './lib/test-tmp.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'

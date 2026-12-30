@@ -29,6 +29,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { downloadArtifact } from '@electron/get'
+import { removeOnExit } from './lib/temp-cleanup.mjs'
 
 const PLATFORM = 'darwin'
 const ARCH = 'arm64'
@@ -79,7 +80,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   console.log(`[package-mac] ${archiveName(version)} matches the pinned checksum`)
   // electron-builder deletes the archive's licence texts from its output for macOS; `after-pack.cjs` puts
   // them into the bundle from here — the archive just verified, not a second, unverified copy.
-  const licences = mkdtempSync(join(tmpdir(), 'spekterm-electron-licences-'))
+  const licences = removeOnExit(mkdtempSync(join(tmpdir(), 'spekterm-electron-licences-')))
   try {
     execFileSync('unzip', ['-q', '-o', '-j', zip, 'LICENSE', 'LICENSES.chromium.html', '-d', licences])
     // Arguments after `--` reach electron-builder: a trial or control build (`-- --dir`,

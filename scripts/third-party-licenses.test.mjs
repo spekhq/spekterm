@@ -5,6 +5,7 @@
  * 完整性要一個獨立於收集端的來源才驗得出來（sourcemap 的交叉檢查，見 change
  * `open-source-mit` 的 tasks 4.3），否則收集端漏收什麼，驗證就跟著漏什麼。
  */
+import './lib/test-tmp.mjs'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

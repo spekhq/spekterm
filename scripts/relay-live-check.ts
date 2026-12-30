@@ -32,6 +32,7 @@ import { SecretStore } from '../src/main/secret-store'
 import { cutAndTerminate } from '../src/main/team-connection'
 import { TeamService } from '../src/main/team-service'
 import { TeamStore } from '../src/main/team-store'
+import { removeOnExit } from './lib/temp-cleanup.mjs'
 
 const serverDir = process.env.SPEKTERM_SERVER_DIR
 if (!serverDir) {
@@ -60,7 +61,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 // ---- The server ----
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-live-'))
+const work = removeOnExit(fs.mkdtempSync(path.join(os.tmpdir(), 'relay-live-')))
 const keyPath = path.join(work, 'key.pem')
 const certPath = path.join(work, 'cert.pem')
 execFileSync('openssl', [

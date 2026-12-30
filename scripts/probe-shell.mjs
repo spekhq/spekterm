@@ -21,6 +21,7 @@ import { quitAndWait } from './lib/quit.mjs'
 import { PROBE_PORTS } from './lib/ports.mjs'
 import { seedLanguage } from './lib/probe-language.mjs'
 import { resolverRulesArg, startSniListener } from './lib/sni-listener.mjs'
+import { removeOnExit } from './lib/temp-cleanup.mjs'
 
 const DEBUG_PORT = PROBE_PORTS.shell.main
 const UPGRADE_DEBUG_PORT = PROBE_PORTS.shell.upgrade
@@ -448,7 +449,7 @@ async function checkStartupQuiet(client, spawnedAt, label) {
   listener.connections.length = 0
 }
 
-const profileDir = mkdtempSync(join(tmpdir(), 'spekterm-probe-shell-'))
+const profileDir = removeOnExit(mkdtempSync(join(tmpdir(), 'spekterm-probe-shell-')))
 // 被測 app 的語言是**被指定的**：全新的 profile 會觸發首次啟動的語言偵測，
 // 而在一台非英文的機器上，那會讓每一條 `aria-label` 選擇器選不到元素。
 seedLanguage(profileDir)
@@ -553,7 +554,7 @@ try {
   client.close()
   await quitAndWait(electron)
 
-  upgradeProfileDir = mkdtempSync(join(tmpdir(), 'spekterm-probe-shell-upgrade-'))
+  upgradeProfileDir = removeOnExit(mkdtempSync(join(tmpdir(), 'spekterm-probe-shell-upgrade-')))
   seedLanguage(upgradeProfileDir)
   writeFileSync(join(upgradeProfileDir, 'Preferences'), JSON.stringify(EARLIER_SPELLCHECK_PREFERENCES))
   ;({ child: electron, spawnedAt } = launch(upgradeProfileDir, UPGRADE_DEBUG_PORT))

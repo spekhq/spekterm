@@ -33,6 +33,7 @@ import { runSections } from './lib/sections.mjs'
 import { showSection } from './lib/settings.mjs'
 import { makeStubAgent } from './lib/stub-agent.mjs'
 import { startStubAgentService, withStubAgentService } from './lib/stub-agent-service.mjs'
+import { removeOnExit } from './lib/temp-cleanup.mjs'
 
 const PORT = PROBE_PORTS.remote.main
 const RESTART_PORT = PROBE_PORTS.remote.restart
@@ -48,7 +49,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const credentialOf = (r) => ({ deviceId: r?.deviceId, deviceSecret: r?.deviceSecret })
 
 function mkTemp(prefix) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  const dir = removeOnExit(realpathSync(mkdtempSync(join(tmpdir(), prefix))))
   temps.push(dir)
   return dir
 }

@@ -50,6 +50,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  rmdirSync,
   statSync,
   writeFileSync,
 } from 'node:fs'
@@ -65,6 +66,7 @@ import { PROBE_PORTS } from './lib/ports.mjs'
 import { openSettings } from './lib/settings.mjs'
 import { seedLanguage } from './lib/probe-language.mjs'
 import { resolverRulesArg, startSniListener } from './lib/sni-listener.mjs'
+import { removeOnExit } from './lib/temp-cleanup.mjs'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -276,7 +278,7 @@ async function pollDisk(predicate, timeoutMs, label = 'pollDisk（磁碟上的�
 // ── 驗收 ────────────────────────────────────────────────────────────────────
 
 const results = []
-const workDir = mkdtempSync('/tmp/spekterm-package-probe-')
+const workDir = removeOnExit(mkdtempSync('/tmp/spekterm-package-probe-'))
 const profileDir = join(workDir, 'profile')
 const mountsBefore = mountPoints()
 
@@ -628,7 +630,8 @@ try {
       // 已被 AppImage 自己卸載
     }
     try {
-      rmSync(mountPath, { recursive: false, force: true })
+      // Not `rmSync`: without `recursive` it refuses every directory, an empty one too (EISDIR).
+      rmdirSync(mountPath)
     } catch {
       // 還有引用沒歸零 —— 留一個空目錄，無害
     }

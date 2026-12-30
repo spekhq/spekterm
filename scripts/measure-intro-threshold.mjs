@@ -40,6 +40,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { removeOnExit } from './lib/temp-cleanup.mjs'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const DEFAULT_RECORD = join(repoRoot, 'scripts', 'intro-threshold.json')
@@ -133,7 +134,7 @@ export const ARGS = ['-p', '--model', 'haiku', '--tools', '', '--no-session-pers
 
 /** Asks the CLI once; returns the reply, or throws when the CLI failed. */
 function ask(cli, hooks) {
-  const dir = mkdtempSync(join(tmpdir(), 'intro-threshold-'))
+  const dir = removeOnExit(mkdtempSync(join(tmpdir(), 'intro-threshold-')))
   try {
     const commands = hooks.map((context, i) => {
       const file = join(dir, `hook-${i}.json`)

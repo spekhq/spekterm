@@ -29,6 +29,7 @@ import { awaitMounted, describeMounted, mountedExpression } from './lib/mounted.
 import { seedLanguage } from './lib/probe-language.mjs'
 import { quitAndWait } from './lib/quit.mjs'
 import { SETTINGS_DIALOG, clickSelector, closeSettings, openSettings } from './lib/settings.mjs'
+import { removeOnExit } from './lib/temp-cleanup.mjs'
 
 const NEW_VERSION = '9.9.9'
 const MOUNTED = mountedExpression()
@@ -420,7 +421,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const results = []
   const temps = []
   const mkTemp = (prefix) => {
-    const dir = mkdtempSync(join(tmpdir(), prefix))
+    const dir = removeOnExit(mkdtempSync(join(tmpdir(), prefix)))
     temps.push(dir)
     return dir
   }

@@ -26,6 +26,7 @@ import { createServer } from 'node:https'
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { removeOnExit } from './temp-cleanup.mjs'
 
 export const STUB_TEAM = 'T0STUBTEAM'
 export const STUB_SELF = 'U0STUBSELF'
@@ -35,7 +36,7 @@ export const STUB_CHANNEL_NAME = 'stub-channel'
 
 /** 產生一組自簽憑證。**openssl 缺席時明確失敗** —— 不要靜默改用別的路。 */
 function makeCert() {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'spekterm-slack-tls-')))
+  const dir = removeOnExit(realpathSync(mkdtempSync(join(tmpdir(), 'spekterm-slack-tls-'))))
   const key = join(dir, 'key.pem')
   const cert = join(dir, 'cert.pem')
   const result = spawnSync(

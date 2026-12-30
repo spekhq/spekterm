@@ -8,6 +8,7 @@
  * 因此 fixture 一律用 `0.1.8` / `0.1.9` / `0.1.10` / `0.1.11`，並在其中一條裡把「字典序會給出
  * 相反答案」明確斷言出來（一個對照組本身也可能失去鑑別力）。
  */
+import './lib/test-tmp.mjs'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

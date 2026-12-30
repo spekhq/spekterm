@@ -46,6 +46,7 @@ import { makeStubAgent } from './lib/stub-agent.mjs'
 import { startStubAgentService, withStubAgentService } from './lib/stub-agent-service.mjs'
 import { seedLanguage } from './lib/probe-language.mjs'
 import { SETTINGS_DIALOG, openSettings } from './lib/settings.mjs'
+import { removeOnExit } from './lib/temp-cleanup.mjs'
 
 const PORT = PROBE_PORTS.intake.main
 const RESTART_PORT = PROBE_PORTS.intake.restart
@@ -54,7 +55,7 @@ const results = []
 const temps = []
 
 function mkTemp(prefix) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  const dir = removeOnExit(realpathSync(mkdtempSync(join(tmpdir(), prefix))))
   temps.push(dir)
   return dir
 }

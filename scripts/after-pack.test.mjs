@@ -5,6 +5,7 @@
  * Unit level only: whether the hook really runs before signing, and whether the copied files end up sealed,
  * is the macOS packaging probe's to show.
  */
+import './lib/test-tmp.mjs'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'

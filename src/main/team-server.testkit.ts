@@ -1,3 +1,4 @@
+import '../../scripts/lib/test-tmp.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'

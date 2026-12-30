@@ -41,6 +41,7 @@ import {
   stubMention,
   stubMessage,
 } from './lib/stub-slack.mjs'
+import { removeOnExit } from './lib/temp-cleanup.mjs'
 
 const PORT = PROBE_PORTS.slack.main
 const RESTART_PORT = PROBE_PORTS.slack.restart
@@ -50,7 +51,7 @@ const results = []
 const temps = []
 
 function mkTemp(prefix) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  const dir = removeOnExit(realpathSync(mkdtempSync(join(tmpdir(), prefix))))
   temps.push(dir)
   return dir
 }

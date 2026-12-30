@@ -7,6 +7,7 @@
  * each test names the words its refusal must contain — and the one fixture that must pass is in the set,
  * so a check that refuses everything is red too.
  */
+import './lib/test-tmp.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'

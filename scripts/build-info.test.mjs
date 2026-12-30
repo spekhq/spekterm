@@ -9,6 +9,7 @@
  * semver 比較的那一組同理：**fixture 必須跨十位數**。`0.1.1`–`0.1.4` 之下字典序與版本序結果
  * 完全相同，一個字串排序的實作會全綠。
  */
+import './lib/test-tmp.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'

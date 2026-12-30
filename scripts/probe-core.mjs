@@ -30,6 +30,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { electronExtraArgs } from './lib/display.mjs'
 import { quitAndWait } from './lib/quit.mjs'
 import { check, pollFor } from './lib/instrument.mjs'
+import { removeOnExit } from './lib/temp-cleanup.mjs'
 
 const PROJECT_ROOT = realpathSync(new URL('..', import.meta.url).pathname)
 const SUMMARY_TIMEOUT_MS = 60_000
@@ -76,7 +77,7 @@ function expectedSchema(repoPath) {
  * 另埋兩個誘餌驗證 core 的過濾規則：沒有 spec.md 的 spec 目錄、dotfile 目錄，兩者都不該被計入。
  */
 function makeFixtureRepo() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'spekterm-fixture-')))
+  const root = removeOnExit(realpathSync(mkdtempSync(join(tmpdir(), 'spekterm-fixture-'))))
   const openspec = join(root, 'openspec')
 
   mkdirSync(openspec, { recursive: true })
@@ -222,7 +223,7 @@ async function runApp(scanPath) {
     the app listens by design — "no process holds a LISTEN socket" would be red for a correct app. With a
     fresh profile it is the carrier of `remote-access`'s "A fresh profile does not listen".
   */
-  const profile = mkdtempSync(join(tmpdir(), 'spekterm-core-profile-'))
+  const profile = removeOnExit(mkdtempSync(join(tmpdir(), 'spekterm-core-profile-')))
   tempDirs.push(profile)
   const child = spawn('electron', [...electronExtraArgs(), '.'], {
     cwd: PROJECT_ROOT,
@@ -401,7 +402,7 @@ if (!onLinux) {
 
 // Scenario: 掃描不含 openspec 目錄的路徑
 console.log('\n掃描不含 openspec 目錄的路徑')
-const emptyDir = realpathSync(mkdtempSync(join(tmpdir(), 'spekterm-noopenspec-')))
+const emptyDir = removeOnExit(realpathSync(mkdtempSync(join(tmpdir(), 'spekterm-noopenspec-'))))
 tempDirs.push(emptyDir)
 const withoutSpec = await runApp(emptyDir)
 check(results, '回傳空結構而非拋出例外', withoutSpec.summary !== null && !withoutSpec.scanFailed, withoutSpec.scanFailed ? '主行程回報 scan failed' : '')

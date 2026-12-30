@@ -37,12 +37,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { WebSocketServer } from 'ws'
+import { removeOnExit } from './temp-cleanup.mjs'
 
 export const STUB_INVITE_CODE = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 export const STUB_DEVICE_SECRET = 'STUB-DEVICE-SECRET-3f9c2a71-do-not-leak'
 
 function makeCert() {
-  const dir = mkdtempSync(join(tmpdir(), 'stub-team-cert-'))
+  const dir = removeOnExit(mkdtempSync(join(tmpdir(), 'stub-team-cert-')))
   try {
     execFileSync(
       'openssl',

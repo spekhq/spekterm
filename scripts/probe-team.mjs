@@ -25,6 +25,7 @@ import { SETTINGS_DIALOG, clickSelector, openSettings } from './lib/settings.mjs
 import { STUB_DEVICE_SECRET, startStubTeamServer } from './lib/stub-team-server.mjs'
 import { pairRemote } from './lib/remote-client.mjs'
 import { makeStubAgent } from './lib/stub-agent.mjs'
+import { removeOnExit } from './lib/temp-cleanup.mjs'
 
 const PORT = PROBE_PORTS.team.main
 const RESTART_PORT = PROBE_PORTS.team.restart
@@ -34,7 +35,7 @@ const results = []
 const temps = []
 
 function mkTemp(prefix) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  const dir = removeOnExit(realpathSync(mkdtempSync(join(tmpdir(), prefix))))
   temps.push(dir)
   return dir
 }

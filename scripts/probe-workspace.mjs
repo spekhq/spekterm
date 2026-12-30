@@ -25,13 +25,14 @@ import { seedLanguage } from './lib/probe-language.mjs'
 import { SETTINGS_DIALOG, awaitApplied, closeSettings, inSettings, openSettings, showSection } from './lib/settings.mjs'
 import { runUpdateSections } from './probe-workspace-update.mjs'
 import { runAppearanceSections } from './probe-workspace-appearance.mjs'
+import { removeOnExit } from './lib/temp-cleanup.mjs'
 
 const DEBUG_PORT = PROBE_PORTS.workspace.main
 const results = []
 const temps = []
 
 function mkTemp(prefix) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  const dir = removeOnExit(realpathSync(mkdtempSync(join(tmpdir(), prefix))))
   temps.push(dir)
   return dir
 }

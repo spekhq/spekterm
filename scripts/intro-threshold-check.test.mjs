@@ -1,6 +1,7 @@
 /**
  * The release check (`intro-layered-rules` D7): a stub CLI and a git fixture, run as `dist:linux` runs it.
  */
+import './lib/test-tmp.mjs'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'

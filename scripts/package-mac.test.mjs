@@ -6,6 +6,7 @@
  * `downloadArtifact` itself would test a stand-in of our own making and leave the comparison that matters
  * unexecuted.
  */
+import './lib/test-tmp.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'

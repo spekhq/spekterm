@@ -12,6 +12,7 @@
  * 用 shell script 當 fixture 時就地覆寫會**成功**（實測），於是對照組沒有鑑別力 —— 一個用
  * `copyFileSync` 就地覆寫的實作會全綠。因此借用系統的 `/bin/sleep` 與 `/bin/true`。
  */
+import './lib/test-tmp.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import {

@@ -1,3 +1,4 @@
+import '../../scripts/lib/test-tmp.mjs'
 import assert from 'node:assert/strict'
 import fs, { constants } from 'node:fs'
 import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'

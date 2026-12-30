@@ -1,3 +1,4 @@
+import '../../scripts/lib/test-tmp.mjs'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'

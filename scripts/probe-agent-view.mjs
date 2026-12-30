@@ -48,6 +48,7 @@ import { runSections } from './lib/sections.mjs'
 import { PROBE_PORTS } from './lib/ports.mjs'
 import { RENDER_PATH_PRELUDE } from './lib/render-path.mjs'
 import { seedLanguage } from './lib/probe-language.mjs'
+import { removeOnExit } from './lib/temp-cleanup.mjs'
 
 const PORT = PROBE_PORTS.agentView.main
 const RESTORE_PORT = PROBE_PORTS.agentView.restore
@@ -56,7 +57,7 @@ const results = []
 const temps = []
 
 function mkTemp(prefix) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  const dir = removeOnExit(realpathSync(mkdtempSync(join(tmpdir(), prefix))))
   temps.push(dir)
   return dir
 }

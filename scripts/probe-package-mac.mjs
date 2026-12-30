@@ -43,6 +43,7 @@ import { PROBE_PORTS } from './lib/ports.mjs'
 import { openSettings } from './lib/settings.mjs'
 import { seedLanguage } from './lib/probe-language.mjs'
 import { quitPidAndWait } from './lib/quit.mjs'
+import { removeOnExit } from './lib/temp-cleanup.mjs'
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const DEBUG_PORT = PROBE_PORTS.packageMac.main
@@ -320,7 +321,7 @@ async function waitSheet(pid, timeoutMs = 8000) {
 // ── the run ──────────────────────────────────────────────────────────────────
 
 const results = []
-const workDir = mkdtempSync(join(process.env.TMPDIR ?? '/tmp', 'spekterm-package-mac-'))
+const workDir = removeOnExit(mkdtempSync(join(process.env.TMPDIR ?? '/tmp', 'spekterm-package-mac-')))
 let appPath = null
 const launched = []
 
@@ -357,7 +358,7 @@ async function launch({ folders = [] } = {}) {
   for (const earlier of launched) {
     if (alive(earlier.pid)) await quitPidAndWait(earlier.pid)
   }
-  const profile = mkdtempSync(join(workDir, 'profile-'))
+  const profile = removeOnExit(mkdtempSync(join(workDir, 'profile-')))
   seedLanguage(profile)
   if (folders.length > 0) {
     writeFileSync(join(profile, 'workspace.json'), JSON.stringify({

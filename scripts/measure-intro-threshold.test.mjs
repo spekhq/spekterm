@@ -2,6 +2,7 @@
  * The threshold measurement (`intro-layered-rules` design D7), driven with a stand-in CLI: it records only a run it
  * can trust, and the run it records is what the real CLI is asked.
  */
+import './lib/test-tmp.mjs'
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

@@ -3,6 +3,7 @@
  * the path the conversation view reads — derived from the cwd and the session id the product passes — in
  * place of the stub's own greeting, on a fresh start and on `--resume`.
  */
+import './lib/test-tmp.mjs'
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

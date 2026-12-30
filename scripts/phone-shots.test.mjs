@@ -5,6 +5,7 @@
  * The git cases run against throwaway repositories, so they need no spekterm-android checkout. Assertions match
  * the module's own messages (file and tag names), never git's wording, which follows the machine's language.
  */
+import './lib/test-tmp.mjs'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'

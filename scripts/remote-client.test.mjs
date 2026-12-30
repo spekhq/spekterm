@@ -3,6 +3,7 @@
  * certificate, every `probe:remote` assertion about reaching "the paired desktop" would pass against a
  * different server. Control group: the same server, pinned by its real fingerprint, is reached.
  */
+import './lib/test-tmp.mjs'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { X509Certificate } from 'node:crypto'
