@@ -5,7 +5,7 @@
   "description": "The spekterm.com website: landing page and documentation",
   "license": "MIT",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.23.4"
   },
   "scripts": {
     "dev": "astro dev",
@@ -16,14 +16,24 @@
   },
   "dependencies": {
     "@astrojs/starlight": "0.42.5",
-    "astro": "7.3.7",
+    "astro": "7.4.12",
     "sharp": "0.35.5"
   },
   "devDependencies": {
     "@astrojs/check": "0.9.10",
     "mdast-util-from-markdown": "2.1.0",
-    "node-html-parser": "9.0.4",
+    "node-html-parser": "9.1.0",
     "starlight-links-validator": "0.26.0",
     "typescript": "6.0.3"
+  },
+  "overrides": {
+    "svgo": {
+      "css-select": "^7.0.0",
+      "css-what": "^8.1.0"
+    },
+    "parse5@7": "^8.1.1",
+    "hast-util-from-html": {
+      "parse5": "^8.1.1"
+    }
   }
 }

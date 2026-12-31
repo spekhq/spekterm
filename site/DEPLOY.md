@@ -20,6 +20,9 @@ Workers & Pages → Create → Pages → Connect to Git → `spekhq/spekterm`.
 | Build output directory | `dist` |
 | Environment variable | `NODE_VERSION` = the value in `site/.nvmrc` |
 
+**Change `NODE_VERSION` in the dashboard before pushing a new `site/.nvmrc`.** The variable is a copy: with the old
+value Astro refuses to run, the build fails, and the previous deployment stays live.
+
 Then, under Settings → Builds:
 
 - **Build watch paths** — include: `site/*`, `scripts/lib/third-party-licenses.mjs`,

@@ -14,7 +14,7 @@ and `Footer` overrides.
 
 ```bash
 cd site
-nvm use            # the repository's Node version
+nvm use            # the site's own Node version (`site/.nvmrc`; Astro needs a newer one than the app)
 npm ci
 npm run dev        # http://localhost:4321
 ```
