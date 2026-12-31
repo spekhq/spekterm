@@ -6,7 +6,7 @@ behavior of a version, not a contract.
 
 ## `electron-updater` checks and downloads; it never installs
 
-`electron-updater` 6.8.9 is used for the GitHub provider, the download and the SHA-512 check — never for the
+`electron-updater` 6.8.11 is used for the GitHub provider, the download and the SHA-512 check — never for the
 install (`update-installer.ts` is the only importer, and its test reads the file for `install(` /
 `quitAndInstall`). Its installer is unsafe here in three ways, each read from its source:
 
