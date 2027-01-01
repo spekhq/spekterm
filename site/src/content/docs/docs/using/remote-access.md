@@ -35,6 +35,26 @@ files it can read, besides your OpenSpec changes, are the ones an agent sent you
 the phone can open — and the output or record of an agent's background work (below). Images in a conversation
 are read from the conversation's record, never from a file.
 
+### Text as it is written
+
+While you watch a conversation on the phone, the agent's answer appears **as it is written**, and is replaced by the
+finished message when it is complete. On a slow connection the text comes in larger steps. Only the answer itself is
+shown this way: thinking, tool calls and the work of subagents appear when they are recorded, as before. Nothing changes
+on the computer.
+
+To do this, spekterm starts each Claude Code agent with a small plugin of its own, `spekterm-live-text`, while remote
+access is on. You can see it in the agent's `/plugin` list. It does something only while a phone watches that session.
+
+You get whole messages instead, as before, when:
+
+- the session was started before you turned remote access on: hibernate and wake it, or start a new one;
+- Claude Code on your computer is too old (2.1.290 is the oldest version this was checked with), or runs with its hooks
+  turned off;
+- the phone app does not support it yet.
+
+If your organization's Claude Code policy refuses added plugins, an agent may not start while remote access is on. Turn
+remote access off to start it.
+
 ### Background work
 
 An agent can leave work running after its turn ends: a background subagent, a background command such as a

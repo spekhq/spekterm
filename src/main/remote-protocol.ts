@@ -10,6 +10,7 @@ import type { SkillList } from './transcript-skills'
 import { type ReplyOutcome, resumeFrom } from './remote-conversation'
 import { RemoteError, type RequestFrame, errorFrame, eventFrame, resultFrame } from './remote-frames'
 import type { OutputListener, OutputSnapshot, TerminalPosition } from './remote-output'
+import { type LiveEvent, LivePace } from './remote-live'
 import type { RemoteConnection, RemoteSessionHandle } from './remote-server'
 import type { SessionEnd } from './terminal'
 import type { FollowUpdate } from './transcript-follow-service'
@@ -99,6 +100,10 @@ export interface ConversationSink {
   status(view: UsageView): void
   /** The skills its agent can invoke; `null` = no listing in the transcript followed now (`remote-phone-context` C3). */
   skills(skills: SkillList): void
+  /** A piece of the text the agent is writing (`phone-live-text`). */
+  live(event: LiveEvent & { sessionId: string }): void
+  /** The connection's, so it outlives the watch. */
+  livePace: LivePace
 }
 
 /** Everything the protocol needs from the application. The real one is `remote-host.ts`. */
@@ -174,6 +179,7 @@ interface ConnectionState {
   /** One background task watch, independent of the conversation watch (`remote-background-task-detail` D2). */
   task: { sessionId: string; taskId: string; stop(): void } | null
   attention: { stop(): void } | null
+  livePace: LivePace
   /** The folder whose OpenSpec changes this connection is told of (`openspec.watch`). */
   openspec: string | null
 }
@@ -306,6 +312,8 @@ export const OPERATIONS: Record<string, Operation> = {
       wait: (wait, pending, prompt) => send(state, 'conversation.wait', { sessionId, state: wait, pending, prompt }),
       status: (view) => send(state, 'conversation.status', view),
       skills: (skills) => send(state, 'conversation.skills', { sessionId, skills }),
+      live: (event) => send(state, 'conversation.live', event),
+      livePace: state.livePace,
     })
     if (follow === null) throw new RemoteError('NOT_FOUND', `no session ${sessionId}`)
     if (follow === 'none') throw new RemoteError('NO_CONVERSATION', 'this session has no conversation (a shell)')
@@ -554,7 +562,7 @@ export function openRemoteSession(host: RemoteHost, connection: RemoteConnection
   /** Whether this connection watches that folder's OpenSpec (`openspec.watch`). */
   watchesOpenSpec(folderId: string): boolean
 } {
-  const state: ConnectionState = { connection, host, conversation: null, terminal: null, task: null, attention: null, openspec: null }
+  const state: ConnectionState = { connection, host, conversation: null, terminal: null, task: null, attention: null, livePace: new LivePace((received) => connection.confirm(received)), openspec: null }
   return {
     onRequest: (frame: RequestFrame) => {
       const operation = Object.hasOwn(OPERATIONS, frame.m) ? OPERATIONS[frame.m] : undefined

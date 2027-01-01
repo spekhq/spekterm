@@ -9,7 +9,7 @@ import test from 'node:test'
 import { helloRemote, openRemote, pairRemote } from '../../scripts/lib/remote-client.mjs'
 import { resultFrame } from './remote-frames'
 import { AddressThrottle, PairingCodes } from './remote-pairing'
-import { RemoteServer } from './remote-server'
+import { type RemoteConnection, RemoteServer } from './remote-server'
 import { RemoteStore } from './remote-store'
 import { SecretStore } from './secret-store'
 
@@ -219,6 +219,42 @@ test('stop() releases the port; a busy port is an error state, and a port change
     } finally {
       await new Promise((resolve) => holder.close(resolve))
     }
+  } finally {
+    await r.done()
+  }
+})
+
+test('a client confirms what it received: not while it takes nothing, and its latest answer covers the earlier ones', async () => {
+  const connections: RemoteConnection[] = []
+  const r = await rig({
+    openSession: (connection) => {
+      connections.push(connection)
+      return { onRequest: () => undefined, dispose: () => undefined }
+    },
+  })
+  try {
+    const credential = await paired(r)
+    const { client } = await helloRemote(r.target, credential)
+    client.socket.pause()
+    let received = false
+    const confirmed = new Promise<void>((resolve) => connections.at(-1)!.confirm(() => { received = true; resolve() }))
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    assert.equal(received, false)
+    client.socket.resume()
+    await confirmed
+    client.close()
+
+    const { client: lazy } = await helloRemote({ ...r.target, answerPings: false }, credential)
+    const pings: Buffer[] = []
+    const both = new Promise<void>((resolve) => lazy.socket.on('ping', (data: Buffer) => { if (pings.push(data) === 2) resolve() }))
+    const order: number[] = []
+    const first = new Promise<void>((resolve) => connections.at(-1)!.confirm(() => { order.push(1); resolve() }))
+    const second = new Promise<void>((resolve) => connections.at(-1)!.confirm(() => { order.push(2); resolve() }))
+    await both
+    lazy.socket.pong(pings[1])
+    await Promise.all([first, second])
+    assert.deepEqual(order, [1, 2])
+    lazy.close()
   } finally {
     await r.done()
   }

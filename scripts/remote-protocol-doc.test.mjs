@@ -131,3 +131,27 @@ test('control: a document without those statements fails each check', () => {
   assert.equal(despiteTypedStatements(doc.replace('| `decisive` |', '| `deciding` |')).values, false, 'a value renamed')
   assert.equal(despiteTypedStatements(doc.replace('**`blockedBy` and `despiteTyped` come together**', 'they come together')).together, false)
 })
+
+/**
+ * The text being written (`phone-live-text`): an event is not in `operations`, so nothing above notices when the
+ * document loses it, and the Android app would show a message twice or keep a text forever.
+ */
+export function liveTextStatements(doc) {
+  return {
+    piece: /`\{ sessionId, id, offset, text \}`/.test(doc) && /in UTF-16 code units/.test(doc),
+    notAnEntry: /it is \*\*not\*\* an entry's `uuid` and\s+never an `afterUuid`/.test(doc),
+    ending: /`\{ sessionId, id, ended: true, entry\? \}`/.test(doc),
+    order: /None comes before the watch's first `conversation\.update`/.test(doc),
+    missing: /\*\*It can be missing at any time\*\*/.test(doc),
+    obligation: /^24\. \*\*A live text is never an entry\.\*\*/m.test(doc),
+  }
+}
+
+test('the protocol document states the live text event and its obligation', () => {
+  const statements = liveTextStatements(readFileSync(DOC, 'utf8'))
+  assert.deepEqual(Object.entries(statements).filter(([, ok]) => !ok).map(([name]) => name), [])
+})
+
+test('control: a document without the live text statements fails each check', () => {
+  assert.deepEqual(Object.values(liveTextStatements('# nothing about it')), [false, false, false, false, false, false])
+})

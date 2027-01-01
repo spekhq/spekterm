@@ -101,6 +101,7 @@ interface Phone {
   call: (m: string, p: Record<string, unknown>) => Promise<Record<string, unknown> & { ok: boolean; r?: Record<string, unknown>; e?: { code: string } }>
   closed: Promise<number>
   close: () => void
+  socket: WebSocket
 }
 
 /** Hands one end of a pair to the listener as relayed through `grant` (for `phone`), and opens the phone on the other. */
@@ -139,6 +140,7 @@ async function relayedPhone(r: Rig, grant: string, phone: string): Promise<Phone
       }),
     closed,
     close: () => ws.terminate(),
+    socket: ws,
   }
 }
 
@@ -308,6 +310,27 @@ test('a stream handed over during a stop is refused', async () => {
     assert.equal(r.server.acceptRelayed(stream, 'g_1', 'p'), false)
     await stopping
     direct.client.close()
+  } finally {
+    await r.done()
+  }
+})
+
+test('a relayed phone confirms what it received, and not while it takes nothing', async () => {
+  const r = await rig()
+  try {
+    const credential = await pairDirect(r)
+    const phone = await relayedPhone(r, 'g1', credential.deviceId)
+    assert.equal((await phone.call('hello', hello(credential))).ok, true)
+    const connection = r.connections.at(-1)!
+    await new Promise<void>((resolve) => connection.confirm(resolve))
+    phone.socket.pause()
+    let received = false
+    const confirmed = new Promise<void>((resolve) => connection.confirm(() => { received = true; resolve() }))
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    assert.equal(received, false)
+    phone.socket.resume()
+    await confirmed
+    phone.close()
   } finally {
     await r.done()
   }

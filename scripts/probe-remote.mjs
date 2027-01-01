@@ -929,6 +929,157 @@ async function runSessions(_mode, _config, context) {
   await relaunched.app.close()
 }
 
+/**
+ * The text an agent is writing (`phone-live-text`). The section plays the mod: it writes the files the real one would,
+ * with the gate's own token. That the real CLI runs the mod, and that the terminal shows an answer as without it, is
+ * measured and dogfooded, not automated (the change's design.md).
+ */
+async function runLiveText(_mode, _config, context) {
+  const repos = makeRepos()
+  const profile = seedProfile(repos, { remote: { enabled: true, port: LISTEN_A } })
+  const { app, stub, configDir } = await start(context, profile)
+  const paired = await phone(app)
+  const { client } = paired
+  const S = (await remoteCreate(client, 'f', 'claude')).r.sessionId
+  const conv = await conversationOf(profile, S)
+  await pollFor({ read: () => stub.ready(), settled: Boolean, timeoutMs: 15_000, label: 'the stub ready' })
+  const place = join(profile, 'agent-live', 'sessions', S)
+  const mod = join(profile, 'agent-live', 'mod')
+  const gate = () => {
+    try {
+      return readFileSync(join(place, 'on'), 'utf8')
+    } catch {
+      return null
+    }
+  }
+  const stored = () => readdirSync(place).filter((name) => name.endsWith('.json'))
+  /** What the mod writes: the whole text so far. */
+  const write = (name, text, marks = {}) =>
+    writeFileSync(join(place, `${name}.json`), JSON.stringify({ gate: gate(), session: conv, text, done: false, over: false, dropped: false, ...marks }))
+  const argsOf = () => execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).split('\n').filter((line) => line.includes(conv)).join('\n')
+  check(results, 'an agent started with remote access on carries the mod', argsOf().includes(`--plugin-dir ${mod}`) || argsOf().includes(`--plugin-dir '${mod}'`), argsOf().slice(0, 300))
+  check(results, 'nobody watches: the gate is closed', gate() === null, String(gate()))
+
+  /** The conversation events of one client since `from`, in order, in short. */
+  const seen = (c, from = 0) =>
+    c.events.slice(from).flatMap((event) => {
+      if (event.k === 'conversation.live') return [event.d.ended ? { end: event.d.id, entry: event.d.entry ?? null } : { id: event.d.id, offset: event.d.offset, text: event.d.text }]
+      if (event.k !== 'conversation.update') return []
+      return event.d.events.filter((e) => e.kind === 'text').map((e) => ({ uuid: e.uuid, text: e.text }))
+    })
+  const until = (c, from, match, what) => pollFor({ read: () => seen(c, from), settled: (list) => list.some(match), timeoutMs: 10_000, label: what })
+  const record = (uuid, text) => {
+    const projects = join(configDir, 'projects')
+    const file = readdirSync(projects).map((slug) => join(projects, slug, `${conv}.jsonl`)).find((path) => existsSync(path))
+    appendFileSync(file, `${JSON.stringify({ type: 'assistant', uuid, timestamp: '2027-01-01T00:00:00.000Z', message: { role: 'assistant', content: [{ type: 'text', text }] } })}\n`)
+  }
+
+  await call(client, 'conversation.watch', { sessionId: S })
+  await client.waitEvent('conversation.update', { match: (d) => JSON.stringify(d.events).includes(`STUB-HELLO-${conv}`), timeoutMs: 15_000, label: 'the stub reply' })
+  await pollFor({ read: gate, settled: Boolean, timeoutMs: 5_000, label: 'the gate open' })
+
+  // ── a message grows, and its entry replaces it ──
+  let from = client.events.length
+  write('m-000000', 'The sea ')
+  await until(client, from, (e) => e.text === 'The sea ', 'the first piece')
+  write('m-000000', 'The sea is wide')
+  await until(client, from, (e) => e.text === 'is wide', 'the second piece')
+  const { client: other } = await helloRemote(paired.target, paired.credential)
+  await call(other, 'conversation.watch', { sessionId: S })
+  await until(other, 0, (e) => e.id === 'm-000000', 'the second watch has the text')
+  const joined = seen(other).find((e) => e.id === 'm-000000')
+  check(results, 'a second watch gets the text being written from its beginning', joined?.offset === 0 && joined.text === 'The sea is wide', JSON.stringify(seen(other)))
+  write('m-000000', 'The sea is wide.', { done: true, over: true })
+  await sleep(300)
+  record('live-1', 'The sea is wide.')
+  await until(client, from, (e) => e.uuid === 'live-1', 'the entry')
+  await sleep(600)
+  const first = seen(client, from)
+  const endAt = first.findIndex((e) => e.end === 'm-000000')
+  const entryAt = first.findIndex((e) => e.uuid === 'live-1')
+  check(
+    results,
+    'pieces come before the entry, join to its text, and the end names the entry right before it',
+    first.filter((e) => e.id === 'm-000000').map((e) => e.text).join('') === 'The sea is wide.' && first[endAt]?.entry === 'live-1' && endAt + 1 === entryAt && !first.slice(endAt).some((e) => e.id === 'm-000000'),
+    JSON.stringify(first),
+  )
+  const others = seen(other)
+  const othersEnd = others.findIndex((e) => e.end === 'm-000000')
+  check(results, 'the second watch is told of the end before its own entry too', others[othersEnd]?.entry === 'live-1' && others.findIndex((e) => e.uuid === 'live-1') === othersEnd + 1, JSON.stringify(others))
+  other.close()
+
+  // ── the entry first: a sentence before a tool call ──
+  from = client.events.length
+  record('live-2', 'Let me look at it.')
+  await until(client, from, (e) => e.uuid === 'live-2', 'the entry')
+  write('m-000001', 'Let me look')
+  await sleep(300)
+  write('m-000001', 'Let me look at it.', { done: true })
+  await sleep(600)
+  check(results, 'a text whose entry came first is never sent', !seen(client, from).some((e) => e.id || e.end), JSON.stringify(seen(client, from)))
+
+  // ── a reconnection that resumes, while that text still stands ──
+  from = client.events.length
+  await call(client, 'conversation.watch', { sessionId: S, afterUuid: 'live-2' })
+  await pollFor({ read: gate, settled: Boolean, timeoutMs: 5_000, label: 'the gate open again' })
+  write('m-000001', 'Let me look at it.', { done: true, over: true })
+  await sleep(600)
+  check(results, 'a text whose entry the phone already holds is not sent after it resumes', !seen(client, from).some((e) => e.id || e.end), JSON.stringify(seen(client, from)))
+
+  // ── asked for anew: two texts, the first ends at once with no entry ──
+  from = client.events.length
+  write('m-000002', 'FIRST try')
+  await until(client, from, (e) => e.text === 'FIRST try', 'the first try')
+  write('m-000002', 'FIRST try', { done: true, dropped: true })
+  write('m-000003', 'SECOND')
+  await until(client, from, (e) => e.text === 'SECOND', 'the second try')
+  const retried = seen(client, from)
+  check(results, 'an abandoned text ends with no entry, and the new one begins at 0 under its own id', retried.some((e) => e.end === 'm-000002' && e.entry === null) && retried.find((e) => e.id === 'm-000003')?.offset === 0, JSON.stringify(retried))
+
+  // ── leaving and coming back in the middle ──
+  await call(client, 'conversation.unwatch')
+  const closed = await pollFor({ read: () => ({ gate: gate(), files: stored().length }), settled: (v) => v.gate === null && v.files === 0, timeoutMs: 5_000, label: 'the gate closed' })
+  check(results, 'when the last device stops watching, the gate closes and the place is empty', closed?.gate === null && closed.files === 0, JSON.stringify(closed))
+  from = client.events.length
+  await call(client, 'conversation.watch', { sessionId: S })
+  await pollFor({ read: gate, settled: Boolean, timeoutMs: 5_000, label: 'the gate open a third time' })
+  write('m-000003', 'SECOND and more')
+  await until(client, from, (e) => e.id === 'm-000003', 'the text again')
+  const back = seen(client, from).find((e) => e.id === 'm-000003')
+  check(results, 'coming back in the middle of a message begins at 0', back?.offset === 0 && back.text === 'SECOND and more', JSON.stringify(back))
+
+  // ── no entry ever comes (an interruption that recorded nothing) ──
+  write('m-000003', 'SECOND and more', { done: true, over: true })
+  await until(client, from, (e) => e.end === 'm-000003', 'the text given up')
+  check(results, 'a finished text whose entry never comes ends without one', seen(client, from).find((e) => e.end === 'm-000003')?.entry === null, JSON.stringify(seen(client, from)))
+
+  // ── a phone that takes nothing for a while ──
+  from = client.events.length
+  write('m-000004', 'a')
+  await until(client, from, (e) => e.text === 'a', 'the first letter')
+  client.socket.pause()
+  for (let i = 2; i <= 11; i += 1) {
+    write('m-000004', 'a'.repeat(i))
+    await sleep(120)
+  }
+  client.socket.resume()
+  await pollFor({ read: () => seen(client, from).filter((e) => e.id === 'm-000004').map((e) => e.text).join('').length, settled: (n) => n === 11, timeoutMs: 10_000, label: 'the rest' })
+  const slow = seen(client, from).filter((e) => e.id === 'm-000004')
+  check(results, 'a phone that took nothing for a while gets the rest in at most two pieces', slow.map((e) => e.text).join('') === 'a'.repeat(11) && slow.length <= 3, JSON.stringify(slow))
+
+  // ── off: a new agent carries nothing ──
+  await openRemoteDialog(app)
+  await toggleEnabled(app)
+  await closeRemoteDialog(app)
+  const before = new Set(persistedSessions(profile).map((s) => s.id))
+  await selectFolder(app, repos.names.g)
+  await desktopCreate(app, 'claude')
+  const fresh = await pollFor({ read: () => persistedSessions(profile).find((s) => !before.has(s.id) && s.claudeSessionId), settled: Boolean, timeoutMs: 15_000, label: 'the new session' })
+  const args = await pollFor({ read: () => execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).split('\n').filter((line) => line.includes(fresh?.claudeSessionId ?? 'none')).join('\n'), settled: Boolean, timeoutMs: 10_000, label: 'its process' })
+  check(results, 'an agent started with remote access off carries no mod', args.includes('--settings') && !args.includes('--plugin-dir'), args.slice(0, 300))
+  await app.close()
+}
+
 /** remote-protocol: the conversation, replies, resume, and errors that keep the connection. */
 async function runConversation(_mode, _config, context) {
   const repos = makeRepos()
@@ -3660,6 +3811,7 @@ const SECTIONS = [
   { name: 'runIndicator', run: runIndicator },
   { name: 'runSessions', run: runSessions },
   { name: 'runConversation', run: runConversation },
+  { name: 'runLiveText', run: runLiveText },
   { name: 'runTerminal', run: runTerminal },
   { name: 'runIntakeHandoff', run: runIntakeHandoff },
   { name: 'runReaccept', run: runReaccept },

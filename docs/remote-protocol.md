@@ -440,6 +440,19 @@ presence as support for the flag.
     removal either.
   - Not listed: the agent CLI's built-in commands (`/clear`, `/compact`, …) and skills only the user may invoke.
   - Invoke a skill by sending `/name` or `/name arguments` as a reply (`conversation.send`).
+- `conversation.live`: the text the agent is writing now, before its entry exists. Two forms:
+  - `{ sessionId, id, offset, text }` — a piece. `id` names the text and is opaque: it is **not** an entry's `uuid` and
+    never an `afterUuid`. `offset` is where the piece begins in that text, in UTF-16 code units; the first piece has
+    `offset: 0`, also when you start watching in the middle. None comes before the watch's first `conversation.update`,
+    and after a later update with `reset: true` a text still being written starts again at `offset: 0`.
+  - `{ sessionId, id, ended: true, entry? }` — the text is over. `entry` is the `uuid` of the `text` entry that holds
+    the whole message and follows in the next `conversation.update`; without it no entry came (the answer was abandoned
+    and asked for again, or interrupted before anything was recorded).
+  - Only the agent's visible answer: no thinking, no tool call, no subagent.
+  - A piece follows when the one before it has reached you, so a slow connection gets larger pieces less often.
+  - **It can be missing at any time** — an older agent CLI, a session started before remote access was turned on, a
+    desktop older than the event: you then get whole entries, as always. It is an event, so `operations` does not list
+    it, and there is nothing to ask for. Obligation 24 says how to show it.
 - `conversation.ended`: `{ sessionId, reason }` — the watch is over. `"window"`: the desktop's interface
   reloaded or closed. `"exited"`: the agent's process ended on its own. `"hibernated"` / `"closed"`: the
   session was hibernated or closed, by a device or at the desktop. Branch on `reason`; after `"hibernated"`,
@@ -1091,3 +1104,10 @@ open (on Android, a foreground service), and reconnect with backoff when the net
     shell's `data` is a program's output and a subagent's entries are the agent's text: render `data` in a terminal
     emulator or as plain text, never as markup, and treat entries as obligation 18 treats a conversation's. Never
     compute an `afterOffset` of your own: a position inside a character is not detected.
+24. **A live text is never an entry.** Show the texts of `conversation.live` after the last entry, in the order their
+    `id`s first came, as messages still being written. Append a piece only when its `offset` equals the length you hold
+    for that `id` (0 for a new one); otherwise drop that text and ignore the `id` until a piece with `offset: 0`. On
+    `ended` with an `entry`, keep the text on screen until that entry is applied, then show only the entry; on `ended`
+    without one, remove it; ignore an `ended` for an `id` you do not know. Remove every live text when the watch ends,
+    the connection is lost, or an update with `reset: true` arrives. Never store one, never resume from one, and treat
+    it as untrusted text like an entry: its Markdown may be unfinished at any point.

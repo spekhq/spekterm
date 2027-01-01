@@ -111,3 +111,12 @@ test('the attachment read rule composes with the event hooks, as a read rule and
   assert.equal(prepareAttachmentAccess(false), null)
   fs.rmSync(userData, { recursive: true, force: true })
 })
+
+test('flags follow --settings, their values quoted; without any the command is what it was', () => {
+  const file = tmpSettingsFile()
+  const plain: InjectionContribution = { settings: {}, hooks: { Stop: ['x'] }, env: {} }
+  assert.equal(composeInjection(file, [plain])?.commandFragment, `--settings '${file}'`)
+  assert.equal(composeInjection(file, [{ ...plain, flags: [] }])?.commandFragment, `--settings '${file}'`)
+  const flagged = composeInjection(file, [plain, { settings: {}, env: {}, flags: [['--plugin-dir', "/home/me/a b/it's"]] }])
+  assert.equal(flagged?.commandFragment, `--settings '${file}' --plugin-dir '/home/me/a b/it'\\''s'`)
+})

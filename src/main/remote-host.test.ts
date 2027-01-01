@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { LivePace } from './remote-live'
 import { heldWait } from './agent-events'
 import { clearWait, foldDrain, observeWaits, openRequestsOf, pokeWait, resetTasks } from './agent-wait'
 import { PromptRecord } from './prompt-record'
@@ -761,6 +762,7 @@ test('a digit typed into an open question blocks a device until the record shows
     },
     skills: () => undefined,
     status: () => undefined,
+    livePace: new LivePace(() => undefined),
   } as never)
   try {
     noteWrite('a', '1')
@@ -838,6 +840,47 @@ test('watching a task: D2\'s order of refusals, then the kind, and only a held t
     resetTasks('a')
     assert.equal(await code('a', 'b1'), 'NO_TASK', 'after a new process')
   } finally {
+    clearWait('a')
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('live text comes after the watch\'s first update, again from its beginning after a replacing one, and ends before its entry', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'host-live-')))
+  const line = (uuid: string): string =>
+    `${JSON.stringify({ type: 'assistant', uuid, message: { role: 'assistant', content: [{ type: 'text', text: uuid }] } })}\n`
+  const file = path.join(root, 'conversation.jsonl')
+  fs.writeFileSync(file, line('a-first-entry') + line('another'))
+  foldDrain('a', { held: heldWait('busy'), transcriptPath: file, count: 1, turnEnded: false, sessionStarted: false, choicesRaised: [], finished: [] } as never)
+  const live = {
+    textsOf: () => [{ id: 't', text: 'so far', done: false, over: false, dropped: false }],
+    subscribe: () => () => undefined,
+    look: () => undefined,
+  }
+  const terminal = () => ({ liveSessionIds: () => ['a'], sizeOf: () => null, agentSourceOf: () => ({ cwd: root, conversationId: 'c' }) })
+  const { host: h } = host({ live, terminal } as never)
+  const seen: string[] = []
+  const follow = h.followConversation('a', {
+    update: (update: { reset: boolean }) => seen.push(update.reset ? 'replacing update' : 'update'),
+    live: (event: { offset: number; text: string; ended?: true; entry?: string }) =>
+      seen.push(event.ended ? `ended by ${event.entry}` : `${event.offset}:${event.text}`),
+    livePace: new LivePace((received) => received()),
+    wait: () => undefined,
+    skills: () => undefined,
+    status: () => undefined,
+  } as never)
+  try {
+    assert.deepEqual(seen, ['replacing update', '0:so far'])
+    // A transcript that got shorter was rewritten: it is read from the start, as after a move to another one.
+    fs.writeFileSync(file, line('one'))
+    pokeWait('a')
+    assert.deepEqual(seen.slice(2), ['replacing update', '0:so far'])
+    // Its entry: the end of the text goes out before the update that carries it.
+    fs.appendFileSync(file, line('so far and done'))
+    pokeWait('a')
+    assert.deepEqual(seen.slice(4), ['ended by so far and done', 'update'])
+  } finally {
+    if (follow && follow !== 'none') follow.stop()
     clearWait('a')
     fs.rmSync(root, { recursive: true, force: true })
   }

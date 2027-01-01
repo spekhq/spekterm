@@ -26,6 +26,7 @@ import { userEnvFailed, whenUserEnvReady } from '../user-env'
 import { agentSettingsFile } from '../agent-injection'
 import { prepareHandoffInjection, reportKindOf } from '../handoff-injection'
 import { endHandoffSession } from '../handoff-service'
+import type { AgentLive } from '../agent-live'
 import type { FolderLookup } from '../workspace-store'
 import { worktreesFor } from './openspec'
 import { pickCreateWorktree, pickWorktree } from '../worktree-pick'
@@ -123,8 +124,16 @@ export function conversationWatched(sessionId: string): boolean {
 }
 
 /** A remote watch counts as displayed for automatic hibernation (`session-hibernation`). */
+/** The text agents are writing, for a watching phone (`phone-live-text`); built at startup, before any spawn. */
+let agentLive: AgentLive | null = null
+
+export function configureAgentLive(live: AgentLive): void {
+  agentLive = live
+}
+
 export function setRemoteWatched(watchKey: string, sessionId: string | null): void {
   hibernation.setRemoteWatched(watchKey, sessionId)
+  if (watchKey.endsWith(':conversation')) agentLive?.setWatch(watchKey, sessionId)
   for (const listener of watchListeners) listener(watchKey, sessionId)
 }
 
@@ -339,6 +348,8 @@ function serviceFor(
     resized: (sessionId, cols, rows) => remoteTerminalOutput.resized(sessionId, cols, rows),
     exit: (sessionId, exitCode, reason) => {
       hibernation.untrack(sessionId)
+      // A reloaded window's old process can end after the new one was started: the place is the new one's then.
+      if ((services.get(contents.id)?.startedAtOf(sessionId) ?? null) === null) agentLive?.ended(sessionId)
       remoteTerminalOutput.exited(sessionId, SESSION_END[reason])
       if (reason !== 'disposed') sessionEnded(sessionId, SESSION_END[reason])
       // The pty held any filled-in prompt; with it gone there is nothing left to confirm.
@@ -404,6 +415,7 @@ function serviceFor(
     }),
   // 交接的落點於 session 結束時收掉 —— **先處理完裡面既有的項目，再清除**（順序住在服務裡）。
   endHandoffSession,
+  (sessionId) => agentLive?.prepare(sessionId) ?? null,
   )
     services.set(contents.id, service)
   owners.set(contents.id, contents)

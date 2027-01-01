@@ -121,6 +121,8 @@ function wrap(socket) {
 
   return {
     call,
+    /** The WebSocket, for what a phone's network does: `pause()`, `resume()`, answering pings by hand. */
+    socket,
     /** Every event received so far, in order: `{ k, d, receivedAt }`. */
     events,
     /** Events of one kind received after index `from`. */

@@ -202,6 +202,13 @@ OpenSpec 結構的側欄，讓使用者不必另外開 IDE 就能一邊駕駛 ag
     rewritten only at refreshes it already makes.) A device's prompt carries the phone-origin
     note as hook context, not text (`agent-origin.ts`); the skill list is the transcript's `skill_listing`
     (`transcript-skills.ts`). Both rest on measured CLI behavior: `docs/lessons/transcript.md`.
+  - **A watching device gets the text an agent is writing** (`conversation.live`, `phone-live-text`): while remote access is
+    on, agents are started with spekterm's own mod (`agent-live-mod.ts`, `--plugin-dir`), which stores the text only while
+    a gate file says a device watches (`agent-live.ts`). **The terminal must not change**: the mod yields every chunk
+    before anything else and awaits nothing between two; **never the `MessageDisplay` hook**, which makes the terminal wait
+    for whole paragraphs. The flag and not `CLAUDE_CODE_PLUGIN_DIRS`, which every `claude` the agent runs would inherit.
+    A text is not an entry: an entry ends it (`remote-live.ts`), and one whose entry came first is never sent. Real-CLI
+    behavior is measured, not automated: `docs/lessons/transcript.md`.
   - **A device sends an accepted item's filled-in prompt by writing only the submit key** (`sessions.submitPrefill`,
     `remote-prefill-send`); the settle stays `watchSubmission`'s, the same path as the desktop's Enter. The listed fill
     (`Session.prefill`) is the desktop's "not sent" label — a submitted handoff's prompt only after the fallback — with its
@@ -327,7 +334,7 @@ them apart by event order (`before-quit` comes first only for a signal), see `sr
 | `src/shared/i18n/`（含 `locale.ts`、`languages.ts`、任一份字典）、`scripts/dictionary-completeness.test.mjs` / `locale-source.test.mjs` / `probe-language.test.mjs`、任何探針的**啟動路徑**、或任何會**格式化時間／數字／排序字串**的東西 | **`docs/lessons/i18n.md`** |
 | `site/`、`scripts/capture-screenshots.mjs`、`scripts/network-surface.test.mjs`, or anything the website states about the app (network, platforms, features) | **`site/README.md`** |
 | `build.mac` / `build.dmg`, `scripts/package-mac.mjs`, `scripts/after-pack.cjs`, `scripts/release-check.mjs`, `scripts/probe-package-mac.mjs`, `src/main/app-menu.ts`, `src/main/close-guard.ts`'s quit intent, or anything run on the build Mac | **`docs/lessons/macos.md`** |
-| `src/main/transcript-*`、`src/main/pty-input.ts`、`src/main/quick-reply.ts`、`src/main/remote-sent-files.ts`、`src/main/remote-result-images.ts`、`src/main/agent-events.ts`、`src/main/agent-injection.ts`、`src/main/agent-origin.ts`、`src/main/agent-model-switch.ts`、`src/main/insights*`、**`src/main/report.ts` 與 `src/main/report-*`**、`scripts/probe-insights.mjs`、`scripts/probe-agent-view.mjs`，或任何會讀 `~/.claude/projects`、**注入 `--settings`**、**或委派 `claude` CLI** 的東西 | **`docs/lessons/transcript.md`** |
+| `src/main/transcript-*`、`src/main/pty-input.ts`、`src/main/quick-reply.ts`、`src/main/remote-sent-files.ts`、`src/main/remote-result-images.ts`、`src/main/agent-events.ts`、`src/main/agent-injection.ts`、`src/main/agent-origin.ts`、`src/main/agent-model-switch.ts`、`src/main/agent-live*.ts`、`src/main/remote-live.ts`、`src/main/insights*`、**`src/main/report.ts` 與 `src/main/report-*`**、`scripts/probe-insights.mjs`、`scripts/probe-agent-view.mjs`，或任何會讀 `~/.claude/projects`、**注入 `--settings`**、**或委派 `claude` CLI** 的東西 | **`docs/lessons/transcript.md`** |
 | `src/main/team-*`, `src/main/teammate-*`, `src/main/teammates-file.ts`, `src/main/ipc/team.ts`, `scripts/probe-team.mjs`, `scripts/lib/stub-team-server.mjs`, or anything that talks to a team server | **`docs/lessons/team.md`** (and `docs/lessons/handoff.md` for the outbox and receipts) |
 | `src/main/update-*`, `src/main/ipc/update.ts`, `scripts/release-github.mjs`, `scripts/probe-workspace-update.mjs`, the close guard's restart intent, or anything that replaces or relaunches the AppImage | **`docs/lessons/update.md`** |
 

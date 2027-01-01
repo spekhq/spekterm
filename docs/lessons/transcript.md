@@ -1034,3 +1034,36 @@ prompt, wait for the turn, type `/model x`, read the screen and the hook log).
   one per permission-mode counterpart). The box is skipped only if every run allows, so an allow must not consume the
   mark. A switch to the current model runs it zero times.
 - A bare `/model` and a bare `/effort` open pickers (the phone's author, 2.1.310).
+
+## The text an agent is writing (`phone-live-text`, CLI 2.1.150–2.1.358, 2027-01-01)
+
+The transcript holds a message only once it is whole. Two things in the CLI give the text earlier, and only one of them
+leaves the terminal alone. Measured with the real CLI, on a real model and against a stand-in API that sends one word
+every 100 ms. **Re-measure on a CLI upgrade: the word-by-word time to the terminal with and without the mod, and the
+cases below.** The prototype's drivers are in the maintainer's `~/spekterm-diag/phone-stream-tap/`.
+
+- **Never the `MessageDisplay` hook.** Registered, in any form, it makes the terminal show a paragraph only when the
+  whole paragraph is written (the middle of a 180-word paragraph: 3.6–4.2 s, with its beginning, against 2.8–3.5 s and
+  1.5–2.0 s without it). `async: true` does not help: a hook that slept two seconds delayed the text by two seconds
+  either way. Nothing turns red; the desktop is just worse. Its `message_id` is in no transcript record either.
+- **A mod's `turn.step` hook passes the response on as a stream**, and the terminal draws what is yielded. Yield first,
+  await nothing between two chunks: median 1,311 ms from API to terminal with and without the mod.
+- **The settings file given with `--settings` is not re-read while a session runs**; the user's and the project's own
+  settings files are. So nothing injected there can be switched on for a phone. The mod looks for a gate file instead.
+- **An unknown hook name in the settings opens a "Settings Warning" at startup that waits for Enter** (2.1.150 and
+  2.1.358). Adding a hook event to the injected settings needs a version check. A `--plugin-dir` an older CLI cannot use
+  is a line in the debug log and nothing else.
+- **`$.fs.rename` is missing in 2.1.330 and older**, and using it stored nothing, silently. Hence whole-text files and a
+  reader that leaves a half-written one for its next look.
+- **A lost connection is retried inside the same `turn.step` stream**, with the same turn and step and only opaque chunks
+  between. The retry may think first, so its text has another block index: watch the index of every kind of chunk.
+- **Entry and last piece come in either order**, and the entry of a sentence before a tool call can wait until the call's
+  arguments have streamed (4 s in the test). A time limit for the entry counts from the end of the response.
+- **An interrupted turn reports no hook event**; the generator's `finally` does run.
+- **`/bg` moves the work to an agent that keeps `--plugin-dir` and the environment** and writes into the same place,
+  under its own conversation id. `/clear` changes the id too. Compare with the transcript last reported, not with the id
+  the session was spawned with.
+- **`disableAllHooks` and `--safe-mode` keep the mod from loading**, with a line in the debug log only. A managed policy
+  that refuses `--plugin-dir` exists in the changelog (`disableSideloadFlags`); not measured.
+- **`bufferedAmount` does not see a slow phone**: 2.6 MB went into the kernel before it passed 16 KB. The answer to a
+  numbered WebSocket ping does.

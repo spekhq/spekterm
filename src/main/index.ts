@@ -1,4 +1,4 @@
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, Menu, powerMonitor, session } from 'electron'
 import { DEFAULT_LANGUAGE, i18n, resolveInitialLanguage, setLanguage } from '@shared/i18n'
@@ -21,6 +21,7 @@ import { registerSlackHandlers } from './ipc/slack'
 import { registerShellHandlers } from './ipc/shell'
 import { displayedInFocus, noteWaitBatch, registerWaitHandlers, windowFocused } from './ipc/wait'
 import {
+  configureAgentLive,
   currentRelationsWorld,
   currentWorkspaceSessionsWorld,
   existingTerminalService,
@@ -53,6 +54,7 @@ import { createCloseDialogStub, stubCloseRoot } from './close-dialog-stub'
 import type { FolderLookup } from './workspace-store'
 import { configureAgentEvents } from './agent-events'
 import { configureAgentInjection } from './agent-injection'
+import { AgentLive } from './agent-live'
 import { configureAgentModelSwitch } from './agent-model-switch'
 import { configureAgentOrigin } from './agent-origin'
 import { configureAttachments } from './remote-attachments'
@@ -843,6 +845,20 @@ void app.whenReady().then(async () => {
     },
     changed: pokeWait,
   })
+  // The text agents are writing, for a watching phone (`phone-live-text`). Agents carry the mod only while remote
+  // access is on, decided at each spawn.
+  const agentLive = new AgentLive({
+    root: join(app.getPath('userData'), 'agent-live'),
+    enabled: () => remoteStore.get().enabled && preferencesStore.get().agentEvents !== false,
+    conversationOf: (sessionId) => {
+      const window = liveWindow()
+      const source = window ? existingTerminalService(window.webContents.id)?.agentSourceOf(sessionId) : null
+      return source ? basename(currentTranscriptOf(sessionId, source), '.jsonl') : null
+    },
+    busy: inTurnOf,
+  })
+  configureAgentLive(agentLive)
+  app.on('will-quit', () => agentLive.dispose())
   const remoteService = new RemoteService({
     store: remoteStore,
     output: remoteTerminalOutput,
@@ -865,6 +881,7 @@ void app.whenReady().then(async () => {
       attention: remoteAttention,
       request: requestRenderer,
       setRemoteWatched,
+      live: agentLive,
       attachments,
       // `sessionControl` is built below in this same synchronous run, before any device can connect or a list be
       // sent; a call that came earlier would throw, not read an empty record (`remote-close-offer` D2).

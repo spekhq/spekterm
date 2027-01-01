@@ -49,6 +49,11 @@ export interface RemoteConnection {
   /** The extras the `hello` answer carried (`authExtras`); empty for `pair`. */
   readonly extras: Record<string, unknown>
   send(frame: string): void
+  /**
+   * Calls back once the client has received everything sent before this call: a ping, answered by its WebSocket library
+   * and not by the app. Through the relay too, since the answer comes from the phone. Never, when the connection ends.
+   */
+  confirm(received: () => void): void
   /** Whether the socket can still be written to. */
   isOpen(): boolean
 }
@@ -99,6 +104,9 @@ interface Connection {
   /** Refused and waiting out the failure delay: nothing more it sends is read. */
   refused: boolean
   missedPings: number
+  /** Every ping carries its number, so an answer also answers the earlier ones: a client may skip those. */
+  pings: number
+  confirmations: { ping: number; received: () => void }[]
   authTimer: NodeJS.Timeout | null
   session: RemoteSessionHandle | null
 }
@@ -390,6 +398,8 @@ export class RemoteServer {
       deviceId: null,
       refused: false,
       missedPings: 0,
+      pings: 0,
+      confirmations: [],
       authTimer: null,
       session: null,
     }
@@ -402,14 +412,20 @@ export class RemoteServer {
     }, this.#options.authTimeoutMs)
     this.#connections.add(connection)
 
-    ws.on('pong', () => {
+    ws.on('pong', (data) => {
       connection.missedPings = 0
+      const answered = Number(data.toString())
+      if (!Number.isInteger(answered)) return
+      const received = connection.confirmations.filter((waiting) => waiting.ping <= answered)
+      connection.confirmations = connection.confirmations.filter((waiting) => waiting.ping > answered)
+      for (const waiting of received) waiting.received()
     })
     ws.on('message', (raw, isBinary) => this.#message(connection, isBinary ? null : String(raw)))
     ws.on('close', () => {
       if (connection.authTimer) clearTimeout(connection.authTimer)
       connection.authTimer = null
       this.#connections.delete(connection)
+      connection.confirmations = []
       const hadDevice = connection.deviceId !== null
       try {
         connection.session?.dispose()
@@ -512,6 +528,15 @@ export class RemoteServer {
       method: frame.m === 'hello' ? 'hello' : 'pair',
       relayed: connection.relayPhone !== null,
       extras: frame.m === 'hello' ? extra : {},
+      confirm: (received) => {
+        const ping = (connection.pings += 1)
+        connection.confirmations.push({ ping, received })
+        try {
+          ws.ping(String(ping))
+        } catch {
+          // Already closed.
+        }
+      },
       send: (text) => {
         if (ws.readyState === ws.OPEN) ws.send(text)
       },
@@ -540,7 +565,7 @@ export class RemoteServer {
       }
       connection.missedPings += 1
       try {
-        connection.ws.ping()
+        connection.ws.ping(String((connection.pings += 1)))
       } catch {
         connection.ws.terminate()
       }

@@ -398,6 +398,8 @@ export class TerminalService {
      * 隨 session 的結束而消失，而投遞端與使用者兩邊都不會知道。
      */
     private readonly endHandoff: (sessionId: string) => void = () => {},
+    /** What lets a watching phone read an answer while it is written (`phone-live-text`); read at each spawn. */
+    private readonly prepareLive: (sessionId: string) => InjectionContribution | null = () => null,
   ) {}
 
   /**
@@ -592,6 +594,7 @@ export class TerminalService {
             prepareModelSwitchInjection(sessionId, this.agentEventsEnabled()),
             // **排在事件橋接之後** —— 見上方註解：對照組的鑑別力取決於這個順序。
             this.prepareHandoff(sessionId),
+            this.prepareLive(sessionId),
           ])
         : null
     let pty: IPty

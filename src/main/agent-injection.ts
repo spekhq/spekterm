@@ -66,6 +66,8 @@ export interface InjectionContribution {
   settings: Record<string, unknown>
   /** 要註冊的 hook 命令。**不要寫進 `settings.hooks`** —— 那條路徑會被合成器拒絕。 */
   hooks?: HookContribution
+  /** Further flags of the agent's command, each with its value (quoted here). The name is a literal of ours. */
+  flags?: readonly (readonly [name: `--${string}`, value: string])[]
   /** 併入 pty 環境的變數。 */
   env: Record<string, string>
 }
@@ -100,6 +102,7 @@ export function composeInjection(
   const settings: Record<string, unknown> = {}
   const hooks: Record<string, HookEntry[]> = {}
   const env: Record<string, string> = {}
+  const flags: string[] = []
   for (const part of active) {
     for (const [key, value] of Object.entries(part.settings)) {
       // `hooks` 有自己的欄位，而它的合併語意與其餘設定項相反（串接 vs 獨佔）。
@@ -116,6 +119,7 @@ export function composeInjection(
       const entry = (hooks[event] ??= [{ matcher: '', hooks: [] }])
       for (const command of commands) entry[0].hooks.push({ type: 'command', command })
     }
+    for (const [name, value] of part.flags ?? []) flags.push(`${name} ${shellQuote(value)}`)
     for (const [key, value] of Object.entries(part.env)) {
       // 與設定項同一條理由：同名的環境變數被貢獻兩次，其中一個功能會安靜地拿到別人的值。
       if (key in env) throw new Error(`injection: env "${key}" contributed twice`)
@@ -132,5 +136,5 @@ export function composeInjection(
     return null
   }
 
-  return { commandFragment: `--settings ${shellQuote(settingsFile)}`, env }
+  return { commandFragment: [`--settings ${shellQuote(settingsFile)}`, ...flags].join(' '), env }
 }

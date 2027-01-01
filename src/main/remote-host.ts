@@ -1,4 +1,5 @@
 import { preferredTitle } from '../shared/lineage/label'
+import type { AgentLive, LiveText } from './agent-live'
 import { armModelSwitch } from './agent-model-switch'
 import { armOrigin } from './agent-origin'
 import { type AgentStatus, readAgentStatus } from './agent-status'
@@ -46,7 +47,9 @@ import { remoteChange, remoteChanges, remoteSpec, remoteSpecs } from './remote-o
 import { readResultImage, ResultImageIndex } from './remote-result-images'
 import { readChunk, SentFileIndex, type SentFileFs } from './remote-sent-files'
 import { checkTaskLocation, followShellOutput, followSubagent, type TaskFollowDeps, type TaskFs } from './remote-tasks'
+import type { FollowUpdate } from './transcript-follow-service'
 import type { TranscriptFs } from './transcript-line-index'
+import { LiveSender, type TextEntry } from './remote-live'
 import type { RemoteOutput } from './remote-output'
 import type { FolderView, HostAction, RemoteHost, SessionList, SessionView } from './remote-protocol'
 import type { SessionStore } from './session-store'
@@ -80,6 +83,8 @@ export interface HostDeps {
   /** Asks the window's interface to carry out an action; resolves with its outcome or rejects on timeout. */
   request: (contentsId: number, action: HostAction) => Promise<RendererOutcome>
   setRemoteWatched: (watchKey: string, sessionId: string | null) => void
+  /** The text agents are writing (`phone-live-text`); absent, a device gets whole messages only. */
+  live?: Pick<AgentLive, 'textsOf' | 'subscribe' | 'look'>
   /**
    * An agent's offer to close its own session (`agent-session-control` D12), owned by `SessionControl`
    * (`remote-close-offer` D1): whether one stands now, and withdrawing it in the main process (the window is asked
@@ -289,8 +294,21 @@ export function createRemoteHost(deps: HostDeps): RemoteHost {
       const source = terminal.agentSourceOf(sessionId)
       if (!source) return null
       let alive = true
+      const currentTexts = (): LiveText[] => deps.live?.textsOf(sessionId) ?? []
+      const live = new LiveSender((event) => {
+        if (alive) sink.live({ sessionId, ...event })
+      }, sink.livePace)
+      const textEntries = (update: FollowUpdate): TextEntry[] =>
+        update.events.flatMap((event) => (event.kind === 'text' ? [{ uuid: event.uuid, text: event.text }] : []))
       const follow = startFollow(sessionId, source, {
-        update: sink.update,
+        update: (update) => {
+          // Read the texts now: the last piece and the entry are often on disk together.
+          deps.live?.look(sessionId)
+          live.texts(currentTexts())
+          if (!update.reset) live.entries(textEntries(update))
+          sink.update(update)
+          if (update.reset) live.replaced(textEntries(update))
+        },
         wait: (state, pending, requests) => sink.wait(state, pending, promptView(requests, lastKeystrokeAt(sessionId), lastDecisiveAt(sessionId), promptRecord.clearedThrough(sessionId))),
         alive: () => alive,
         skills: (list) => sink.skills(list),
@@ -300,9 +318,14 @@ export function createRemoteHost(deps: HostDeps): RemoteHost {
       const usage = watchUsage(sessionId, deps.readStatus ?? readAgentStatus, (view) => {
         if (alive) sink.status(view)
       })
+      const unsubscribeLive = deps.live?.subscribe(sessionId, () => live.texts(currentTexts()))
+      const resume = (): void => live.flush()
+      sink.livePace.onReady = resume
       return {
         stop: () => {
           alive = false
+          unsubscribeLive?.()
+          if (sink.livePace.onReady === resume) sink.livePace.onReady = null
           usage.stop()
           follow.stop()
         },
