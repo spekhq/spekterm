@@ -3,7 +3,7 @@ title: spekterm for Android — Privacy policy
 description: What spekterm for Android sends, where it sends it, and what it keeps on your phone.
 ---
 
-Effective 2026-11-30.
+Effective 2027-01-01.
 
 spekterm for Android ("the app") is the companion app of spekterm, the desktop workbench. It is open source:
 [github.com/spekhq/spekterm-android](https://github.com/spekhq/spekterm-android). It is available on
@@ -40,8 +40,12 @@ The replies you type, your answers to an agent's questions or permission request
 attach go only to that desktop. What happens to them there is decided by your spekterm and the agent tools you run on it:
 an AI coding agent may send them to its AI provider, under that provider's terms. Before sending, the app copies an
 attachment into its own cache (converting HEIC photos to JPEG); the copy is deleted when the app's process ends. The
-desktop sends the app your sessions, conversations, inbox items and OpenSpec files to show you. The app keeps them in
-memory while it shows them and does not store them.
+desktop sends the app your sessions, conversations, inbox items and OpenSpec files to show you. The app keeps
+the text of the conversations you read most recently on the phone, encrypted, as described under
+[On the phone](#on-the-phone). The rest it holds only in memory: text the agent is still writing, drafts, replies that are not in the conversation yet,
+pictures, inbox items, OpenSpec files and the content of background tasks. The one exception is a file an agent sent you
+that you open in another app: it is copied to the app's private cache for that app to read, and the copy is deleted when
+you leave the conversation, or the next time the app starts.
 
 ## Camera
 
@@ -54,7 +58,21 @@ The pairing (the desktop's addresses, its certificate fingerprint and a credenti
 Keystore), the pass for your team's server if your desktop gave one (protected the same way), a few preferences, and a connection log for troubleshooting stay on the phone. They are excluded from Android
 backup and device transfer. The connection log holds connection events, the desktop's addresses and the outcomes of
 requests, not the text of messages, names or titles; it leaves the phone only if you share it yourself from Settings.
-Unpairing deletes the credential; uninstalling the app deletes everything it stored.
+
+**Recent conversations.** So that a conversation opens at once and only what is new has to be fetched, the app keeps the
+20 sessions you read most recently, with at most the newest 400 entries of each: the text of messages, of the agent's
+thinking, and of tool calls and their results. They are stored encrypted, with a key that is itself sealed by a key in
+the phone's Android Keystore, and are excluded from Android backup and device transfer too. Keeping them sends nothing
+more anywhere, and nothing to the app's developer.
+
+The app deletes a session's kept conversation when the session is closed on the desktop or is no longer there; if the
+phone is not connected at that moment, it does so the next time it connects. It deletes all of them when you unpair the
+phone in the app, when you pair it again, and the first time it starts after an update.
+
+**Unpairing and uninstalling.** Unpairing in the app deletes the credential and the kept conversations. If you revoke the
+phone on the desktop instead, the app deletes them when it learns of it: at once if it is connected, otherwise the next
+time it reaches the desktop. Until then they stay on the phone, encrypted. Uninstalling the app deletes everything it
+stored.
 
 ## Links
 
